@@ -39,6 +39,7 @@ pub struct NamedWriter {
     pub path: PathBuf,
     writer: Sink,
     location: ScriptLocation,
+    pending_newline: bool, // The last line written lacked its newline
 }
 
 impl NamedWriter {
@@ -64,6 +65,7 @@ impl NamedWriter {
             path,
             writer: sink,
             location,
+            pending_newline: false,
         }));
 
         FLUSH_LIST.with(|list| list.borrow_mut().push(Rc::clone(&writer)));
@@ -83,30 +85,42 @@ impl NamedWriter {
         }
     }
 
+    /// Record whether the line about to be written lacks its newline, and
+    /// return whether the previous one did.
+    pub fn defer_newline(&mut self, missing: bool) -> bool {
+        std::mem::replace(&mut self.pending_newline, missing)
+    }
+
     /// Write String to the file, possibly with a newline, returning errors.
     pub fn write_line(&mut self, line: &str, newline: bool) -> UResult<()> {
         self.write_line_bytes(line.as_bytes(), newline)
     }
 
     /// Write bytes to the file, possibly with a newline, returning errors.
+    /// A missing newline is written before any further line.
     pub fn write_line_bytes(&mut self, line: &[u8], newline: bool) -> UResult<()> {
+        let pending = self.defer_newline(!newline);
         let writer = self.writer();
-        writer
-            .write_all(line)
-            .and_then(|()| {
-                if newline {
-                    writer.write_all(b"\n")
-                } else {
-                    Ok(())
-                }
-            })
-            .map_err(|e| {
-                runtime_error::<()>(
-                    &self.location,
-                    format!("writing to file {}: {e}", self.path.quote()),
-                )
-                .unwrap_err()
-            })
+        (if pending {
+            writer.write_all(b"\n")
+        } else {
+            Ok(())
+        })
+        .and_then(|()| writer.write_all(line))
+        .and_then(|()| {
+            if newline {
+                writer.write_all(b"\n")
+            } else {
+                Ok(())
+            }
+        })
+        .map_err(|e| {
+            runtime_error::<()>(
+                &self.location,
+                format!("writing to file {}: {e}", self.path.quote()),
+            )
+            .unwrap_err()
+        })
     }
 
     /// Flush the writer, returning a descriptive error.

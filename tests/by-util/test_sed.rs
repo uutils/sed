@@ -2867,6 +2867,28 @@ fn write_dev_stdout_is_sed_output(
         .stdout_is(expected);
 }
 
+// GNU sed writes a newline missing from /dev/stdout before the next line there,
+// whatever its own output lacks.
+#[rstest]
+#[case::w_command(&["w /dev/stdout"], "aa\nb\nb")]
+#[case::upper_w_command(&["W /dev/stdout"], "aa\nb\nb")]
+#[case::quiet(&["-n", "w /dev/stdout"], "a\nb")]
+#[case::after_print(&["p;w /dev/stdout"], "aa\na\nb\nb\nb")]
+#[case::print_then_write(&["-n", "-e", "1p", "-e", "2w /dev/stdout"], "ab")]
+fn write_dev_stdout_missing_newline_between_files(
+    #[case] args: &[&str],
+    #[case] expected: &str,
+) -> std::io::Result<()> {
+    let (_dir, one, two) = two_inputs("a", "b")?;
+    new_ucmd!()
+        .args(args)
+        .arg(&one)
+        .arg(&two)
+        .succeeds()
+        .stdout_is(expected);
+    Ok(())
+}
+
 #[test]
 fn write_dev_stdout_with_in_place() -> std::io::Result<()> {
     // With -i, /dev/stdout is still the terminal, not the edited file.
@@ -2934,12 +2956,12 @@ fn write_first_line_newline() -> std::io::Result<()> {
 
     new_ucmd!()
         .args(&["-n", "-e", &cmd])
-        .pipe_in("abc\ndef\n")
+        .pipe_in("abc\ndef\nghi\njkl\n")
         .succeeds();
 
     let mut actual = String::new();
     temp.reopen()?.read_to_string(&mut actual)?;
-    assert_eq!(actual, "abc\n");
+    assert_eq!(actual, "abc\nghi\n");
 
     Ok(())
 }
@@ -3631,6 +3653,8 @@ const SEPARATE_SECOND: &str = "b1\nb2\nb3\n";
     "b1+b2\n"
 )]
 #[case::quiet_append_next_single_line(&["-n", "-i", "-e", "N;p"], "a1\n", SEPARATE_SECOND, "", "b1\nb2\n")]
+// A newline missing at the end of one file is not written to the next.
+#[case::missing_newline(&["-i", "-e", "s/a/A/"], "a", "b\n", "A", "b\n")]
 fn in_place_edit_separate(
     #[case] args: &[&str],
     #[case] first: &str,
@@ -4615,4 +4639,61 @@ fn test_lone_lead_byte_delimiter() {
         .pipe_in("x\n")
         .succeeds()
         .stdout_only("y\n");
+}
+
+/// A newline that a file's last line lacks is written before the next
+/// file's output, both to standard output and to `w` and `W` files.
+#[test]
+fn test_missing_newline_is_written_between_files() -> std::io::Result<()> {
+    type Case = (&'static [&'static str], &'static str, [&'static str; 3]);
+    let cases: &[Case] = &[
+        (&[], "w", ["e\nf", "g\nh", "e\nf\ng\nh"]),
+        (&[], "W", ["e\nf", "g\nh", "e\nf\ng\nh"]),
+        (&["-s"], "w", ["e\nf", "g\nh", "e\nf\ng\nh"]),
+        (&[], "2Q;w", ["x", "y", "x"]),
+    ];
+    for (flags, script, [first, second, expected]) in cases {
+        let (dir, one, two) = two_inputs(first, second)?;
+        let out = dir.path().join("out");
+        new_ucmd!()
+            .args(flags)
+            .arg(format!("{script} {}", out.display()))
+            .arg(&one)
+            .arg(&two)
+            .succeeds()
+            .stdout_is(*expected);
+        assert_eq!(fs::read_to_string(&out)?, *expected, "{flags:?} {script}");
+    }
+    Ok(())
+}
+
+/// `0r` at the start of the next file leaves the missing newline for that
+/// file's first line, as in GNU sed.
+#[test]
+fn test_zero_address_read_keeps_missing_newline_for_next_line() -> std::io::Result<()> {
+    let (dir, one, two) = two_inputs("a", "b\n")?;
+    let text = dir.path().join("text");
+    fs::write(&text, "X\nY")?;
+    new_ucmd!()
+        .args(&["-s", &format!("0r {}", text.display())])
+        .arg(&one)
+        .arg(&two)
+        .succeeds()
+        .stdout_is("X\nYaX\nY\nb\n");
+    Ok(())
+}
+
+/// A `w` file gets the newline that an emptied last line lacks before the
+/// next file's line, as in GNU sed.
+#[test]
+fn test_write_empty_line_without_newline() -> std::io::Result<()> {
+    let (dir, one, two) = two_inputs("a", "b")?;
+    let out = dir.path().join("out");
+    new_ucmd!()
+        .args(&["-n", &format!("s/.*//w {}", out.display())])
+        .arg(&one)
+        .arg(&two)
+        .succeeds();
+    assert_eq!(fs::read_to_string(&out)?, "\n");
+    Ok(())
 }
