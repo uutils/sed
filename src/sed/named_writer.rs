@@ -12,7 +12,7 @@ use crate::sed::error_handling::{ScriptLocation, runtime_error};
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Stdout, Write, stdout};
+use std::io::{self, BufWriter, Stdout, Write, stdout};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -101,20 +101,17 @@ impl NamedWriter {
     pub fn write_line_bytes(&mut self, line: &[u8], newline: bool) -> UResult<()> {
         let pending = self.defer_newline(!newline);
         let writer = self.writer();
-        (if pending {
-            writer.write_all(b"\n")
-        } else {
-            Ok(())
-        })
-        .and_then(|()| writer.write_all(line))
-        .and_then(|()| {
-            if newline {
-                writer.write_all(b"\n")
-            } else {
-                Ok(())
+        let mut write = || -> io::Result<()> {
+            if pending {
+                writer.write_all(b"\n")?;
             }
-        })
-        .map_err(|e| {
+            writer.write_all(line)?;
+            if newline {
+                writer.write_all(b"\n")?;
+            }
+            Ok(())
+        };
+        write().map_err(|e| {
             runtime_error::<()>(
                 &self.location,
                 format!("writing to file {}: {e}", self.path.quote()),
