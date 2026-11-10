@@ -61,9 +61,9 @@ impl ScriptCharProvider {
         self.pos >= self.line.len()
     }
 
-    /// Advances the position past any whitespace characters.
+    /// Advances past script blanks (space and tab).
     pub fn eat_spaces(&mut self) {
-        while self.pos < self.line.len() && self.current().is_whitespace() {
+        while self.pos < self.line.len() && matches!(self.current_byte(), b' ' | b'\t') {
             self.advance();
         }
     }
@@ -123,11 +123,17 @@ mod tests {
 
     #[rstest]
     #[case::eat_spaces("   xyz", 'x')]
-    #[case::eat_spaces_mixed("  \t\nabc", 'a')]
+    #[case::eat_spaces_mixed("  \t\nabc", '\n')]
     fn test_eat_spaces(#[case] input: &str, #[case] expected: char) {
         let mut provider = ScriptCharProvider::new(input);
         provider.eat_spaces();
         assert_eq!(provider.current(), expected);
+
+        for byte in [b'\r', b'\x0b', b'\x0c', b'\x85', b'\xa0'] {
+            let mut provider = ScriptCharProvider::new([b' ', b'\t', byte]);
+            provider.eat_spaces();
+            assert_eq!(provider.current_byte(), byte);
+        }
     }
 
     #[rstest]
