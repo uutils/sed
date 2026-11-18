@@ -1598,7 +1598,12 @@ fn compile_text_command_gnu(
     let mut text = Vec::new();
     'text_content: loop {
         if escaped_newline {
-            match lines.next_line()? {
+            let next_line_opt = if context.posix {
+                lines.next_line_within_source()?
+            } else {
+                lines.next_line()?
+            };
+            match next_line_opt {
                 None => {
                     break 'text_content;
                 }
