@@ -241,10 +241,8 @@ pub fn parse_char_escape(
     Ok(decoded)
 }
 
-/// Add an ordinary member to a bracket expression.  Inside a class the regex crate
-/// reads `\`, `[`, `&&`, `~~` and `--` as syntax, while POSIX sees ordinary
-/// characters, so they are escaped.  For two dashes in a row the one escaped is the
-/// range end: the second in `[!--]`, or the first in `[--x]`, where it opens the class.
+/// Inside a class the regex crate reads `\`, `[`, `&&`, `~~` and `--` as syntax,
+/// while POSIX sees ordinary characters, so they are escaped: `[!--]`, `[--x]`.
 fn push_class_byte(
     result: &mut Vec<u8>,
     byte: u8,
@@ -253,14 +251,8 @@ fn push_class_byte(
 ) {
     match byte {
         b'\\' | b'[' | b'&' | b'~' => result.extend_from_slice(&[b'\\', byte]),
-        b'-' if *raw_dash_end == Some(result.len()) => {
-            if result.len() == members_start + 1 {
-                result.insert(members_start, b'\\');
-                result.push(b'-');
-                *raw_dash_end = Some(result.len());
-            } else {
-                result.extend_from_slice(br"\-");
-            }
+        b'-' if result.len() == members_start || *raw_dash_end == Some(result.len()) => {
+            result.extend_from_slice(br"\-");
         }
         b'-' => {
             result.push(b'-');

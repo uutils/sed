@@ -700,6 +700,8 @@ fn test_bracket_literal_open_bracket(#[values(r"s/[\[]/X/g", r"s/[[]/X/g")] scri
 #[case::double_tilde(r"s/[~~]/X/g", "c~d\n", "cXd\n")]
 #[case::range_ending_in_dash(r"s/[!--]/X/g", "d-e&\n", "dXeX\n")]
 #[case::range_starting_with_dash(r"s/[--x]/X/g", "-x.\n", "XXX\n")]
+#[case::range_from_dash_to_dash(r"s/[---]/X/g", "a-b\n", "aXb\n")]
+#[case::negated_range_starting_with_dash(r"s/[^--x]/X/g", "a-b,c\n", "a-bXc\n")]
 #[case::escaped_backslash(r"s/[\x5c]/\//g", "C:\\Users\\me\n", "C:/Users/me\n")]
 #[case::escaped_open_bracket(r"s/[\x5b]/X/g", "a[b\n", "aXb\n")]
 #[case::escaped_ampersands(r"s/[\x26\x26]/X/g", "a&b\n", "aXb\n")]
