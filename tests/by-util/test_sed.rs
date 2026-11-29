@@ -1141,7 +1141,6 @@ fn test_subst_flags_pe_print_then_execute() {
 fn test_subst_repeated_p_flag_rejected(#[case] script: &str) {
     new_ucmd!()
         .arg(script)
-        .pipe_in("a\n")
         .fails()
         .code_is(1)
         .stderr_contains("multiple `p' options to `s' command");
