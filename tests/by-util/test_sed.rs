@@ -1135,6 +1135,18 @@ fn test_subst_flags_pe_print_then_execute() {
         .stdout_is("echo hi\nhi\n");
 }
 
+#[rstest]
+#[case::adjacent("s/a/b/pp")]
+#[case::separated("s/a/b/pgp")]
+fn test_subst_repeated_p_flag_rejected(#[case] script: &str) {
+    new_ucmd!()
+        .arg(script)
+        .pipe_in("a\n")
+        .fails()
+        .code_is(1)
+        .stderr_contains("multiple `p' options to `s' command");
+}
+
 #[test]
 fn test_subst_e_flag_rejected_with_posix() {
     // e flag is rejected at compile time if --posix or --sandbox is provided.
