@@ -565,6 +565,8 @@ struct ListLine {
 }
 
 impl ListLine {
+    const BUFFER_LIMIT: usize = 4 * 1024;
+
     /// Create an empty list output line with the specified maximum width.
     fn new(max_width: usize) -> Self {
         Self {
@@ -577,10 +579,13 @@ impl ListLine {
     /// Write a rendered list item, folding before the item if needed.
     fn write_item(&mut self, output: &mut OutputBuffer, out_str: &str) -> UResult<()> {
         let out_len = out_str.len();
-        if self.width + out_len + 1 > self.max_width {
+        if self.max_width != 0 && self.width + out_len + 1 > self.max_width {
             self.buffer.push_str("\\\n");
             output.write_str(std::mem::take(&mut self.buffer))?;
             self.width = 0;
+        } else if self.buffer.len() >= Self::BUFFER_LIMIT {
+            output.write_raw(self.buffer.as_bytes())?;
+            self.buffer.clear();
         }
         self.buffer.push_str(out_str);
         self.width += out_len;
