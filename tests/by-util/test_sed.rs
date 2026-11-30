@@ -3082,6 +3082,42 @@ fn list_command(#[case] args: &[&str], #[case] expected: &str) {
     check_output(args, expected);
 }
 
+#[test]
+fn list_default_wrap_width() {
+    new_ucmd!()
+        .args(&["-n", "l"])
+        .pipe_in(format!("{}\n", "a".repeat(70)))
+        .succeeds()
+        .stdout_is(format!("{}\\\na$\n", "a".repeat(69)));
+}
+
+#[rstest]
+#[case::cli(&["-l", "5", "l"], "abcd\\\nefgh\\\nij$\n")]
+#[case::command(&["-l", "5", "l 7"], "abcdef\\\nghij$\n")]
+#[case::cli_zero(&["-l", "0", "l"], "abcdefghij$\n")]
+#[case::command_zero(&["-l", "5", "l 0"], "abcdefghij$\n")]
+#[case::command_overrides_cli_zero(&["-l", "0", "l 5"], "abcd\\\nefgh\\\nij$\n")]
+#[case::one(&["-l", "1", "l"], "\\\na\\\nb\\\nc\\\nd\\\ne\\\nf\\\ng\\\nh\\\ni\\\nj$\n")]
+fn list_wrap_width(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .arg("-n")
+        .args(args)
+        .pipe_in("abcdefghij\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[rstest]
+#[case::unwrapped("l 0", format!("{}$\n", "\\001".repeat(2048)))]
+#[case::wrapped("l 4101", format!("{}\\\n{}$\n", "\\001".repeat(1025), "\\001".repeat(1023)))]
+fn list_long_line(#[case] script: &str, #[case] expected: String) {
+    new_ucmd!()
+        .args(&["-n", script])
+        .pipe_in(format!("{}\n", "\x01".repeat(2048)))
+        .succeeds()
+        .stdout_is(expected);
+}
+
 #[rstest]
 #[case::filename_file(&["-n", r"F", LINES1], "filename_file")]
 // Non-ASCII filename
