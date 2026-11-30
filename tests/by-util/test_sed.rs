@@ -4394,34 +4394,27 @@ fn test_lone_lead_byte_delimiter() {
         .stdout_only("y\n");
 }
 
-#[test]
-fn test_bre_star_without_preceding_atom() {
-    for (script, expected) in [
-        ("s/*/x/", "xa*b\n"),
-        ("s/^*/x/", "xa*b\n"),
-        ("s/^**/x/g", "xa*b\n"),
-        ("s/\\(*\\)/x/g", "xaxb\n"),
-        ("s/b\\|*/x/g", "xaxx\n"),
-        ("/^*a/s/b/x/", "*a*x\n"),
-        ("s|\\|*|x|g", "x*xax*xbx\n"),
-    ] {
-        // Read the script from a file, see test_ere_quantifier_after_atom.
-        let mut file = NamedTempFile::new().expect("create temporary sed script");
-        writeln!(file, "{script}").expect("write temporary sed script");
-        let path = file.path().to_str().expect("temporary path is UTF-8");
-        new_ucmd!()
-            .args(&["-f", path])
-            .pipe_in("*a*b\n")
-            .succeeds()
-            .stdout_is(expected);
-    }
-    // Under --posix `\|` is a literal `|`, so the `*` repeats it.
-    let mut file = NamedTempFile::new().expect("create temporary sed script");
-    writeln!(file, "s/b\\|*/x/g").expect("write temporary sed script");
-    let path = file.path().to_str().expect("temporary path is UTF-8");
+#[rstest]
+#[case::star_first(&[], "s/*/x/", "*a*b\n", "xa*b\n")]
+#[case::star_after_caret(&[], "s/^*/x/", "*a*b\n", "xa*b\n")]
+#[case::double_star_after_caret(&[], "s/^**/x/g", "*a*b\n", "xa*b\n")]
+#[case::star_after_group_open(&[], "s/\\(*\\)/x/g", "*a*b\n", "xaxb\n")]
+#[case::star_after_alternation(&[], "s/b\\|*/x/g", "*a*b\n", "xaxx\n")]
+#[case::address_star_after_caret(&[], "/^*a/s/b/x/", "*a*b\n", "*a*x\n")]
+#[case::star_after_alternation_pipe_delim(&[], "s|\\|*|x|g", "*a*b\n", "x*xax*xbx\n")]
+// Under --posix `\|` is a literal `|`, so the `*` repeats it.
+#[case::posix_pipe_before_star(&["--posix"], "s/b\\|*/x/g", "*a*b\nab||*\n", "*a*x\nax*\n")]
+fn test_bre_star_without_preceding_atom(
+    #[case] extra_args: &[&str],
+    #[case] script: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    let file = script_file(script);
     new_ucmd!()
-        .args(&["--posix", "-f", path])
-        .pipe_in("*a*b\nab||*\n")
+        .args(extra_args)
+        .args(&["-f", script_path(&file)])
+        .pipe_in(input)
         .succeeds()
-        .stdout_is("*a*x\nax*\n");
+        .stdout_is(expected);
 }
