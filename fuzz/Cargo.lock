@@ -668,7 +668,6 @@ dependencies = [
  "regex",
  "rustix",
  "tempfile",
- "terminal_size",
  "unicode-width",
  "uucore",
 ]
