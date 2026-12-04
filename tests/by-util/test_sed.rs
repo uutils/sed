@@ -3239,6 +3239,28 @@ fn in_place_edit_replace() -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn in_place_edit_read_only_file() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("input");
+
+    std::fs::write(&path, "hello, world\n")?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+
+    new_ucmd!()
+        .args(&["-i", "s/world/universe/", path.to_str().unwrap()])
+        .succeeds();
+
+    assert_eq!(std::fs::read_to_string(&path)?, "hello, universe\n");
+    let mode = std::fs::metadata(&path)?.permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o444);
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
+}
+
 // `sed -i SCRIPT FILE`: the argument after `-i` is the script, not a suffix.
 #[test]
 fn in_place_edit_script_after_bare_i() -> std::io::Result<()> {
