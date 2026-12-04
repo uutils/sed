@@ -4562,3 +4562,28 @@ fn test_lone_lead_byte_delimiter() {
         .succeeds()
         .stdout_only("y\n");
 }
+
+#[rstest]
+#[case::star_first(&[], "s/*/x/", "*a*b\n", "xa*b\n")]
+#[case::star_after_caret(&[], "s/^*/x/", "*a*b\n", "xa*b\n")]
+#[case::double_star_after_caret(&[], "s/^**/x/g", "*a*b\n", "xa*b\n")]
+#[case::star_after_group_open(&[], "s/\\(*\\)/x/g", "*a*b\n", "xaxb\n")]
+#[case::star_after_alternation(&[], "s/b\\|*/x/g", "*a*b\n", "xaxx\n")]
+#[case::address_star_after_caret(&[], "/^*a/s/b/x/", "*a*b\n", "*a*x\n")]
+#[case::star_after_alternation_pipe_delim(&[], "s|\\|*|x|g", "*a*b\n", "x*xax*xbx\n")]
+// Under --posix `\|` is a literal `|`, so the `*` repeats it.
+#[case::posix_pipe_before_star(&["--posix"], "s/b\\|*/x/g", "*a*b\nab||*\n", "*a*x\nax*\n")]
+fn test_bre_star_without_preceding_atom(
+    #[case] extra_args: &[&str],
+    #[case] script: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    let file = script_file(script);
+    new_ucmd!()
+        .args(extra_args)
+        .args(&["-f", script_path(&file)])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
