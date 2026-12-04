@@ -104,10 +104,7 @@ impl InPlace {
 
         // Write through the descriptor opened at creation: reopening the
         // path would fail once the original's mode lacks write permission.
-        let file = temp_file.as_file().try_clone().map_err_context(|| {
-            format!("error opening temporary file {}", temp_file.path().quote())
-        })?;
-        let output = OutputBuffer::new(Box::new(file));
+        let output = OutputBuffer::new(Box::new(temp_file.as_file().try_clone()?));
         self.output = output;
         self.temp_file = Some(temp_file);
         self.original_path = Some(file_name.to_path_buf());
