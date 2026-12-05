@@ -3347,6 +3347,32 @@ fn in_place_edit_backup_forms(#[case] arg: &str, #[case] expected: &str) -> std:
     Ok(())
 }
 
+// A `*` in the backup suffix stands for the file name.
+#[rstest]
+#[case::prefix("-iold_*", "old_input")]
+#[case::prefix_and_suffix("-ib_*.orig", "b_input.orig")]
+#[case::directory("-ibak/*", "bak/input")]
+fn in_place_edit_backup_star(#[case] arg: &str, #[case] backup: &str) -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir(dir.path().join("bak"))?;
+    std::fs::write(dir.path().join("input"), "hello, world\n")?;
+
+    new_ucmd!()
+        .current_dir(dir.path())
+        .args(&[arg, "s/world/universe/", "input"])
+        .succeeds();
+
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("input"))?,
+        "hello, universe\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(backup))?,
+        "hello, world\n"
+    );
+    Ok(())
+}
+
 // As in GNU sed, the value of `-f` is not taken as `-i`.
 #[test]
 fn script_file_named_like_in_place_option() -> std::io::Result<()> {
