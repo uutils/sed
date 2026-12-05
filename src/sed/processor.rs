@@ -23,6 +23,7 @@ use memchr::memchr;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ffi::OsStr;
+use std::fs;
 use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -1043,10 +1044,15 @@ pub fn process_all_files(
     context.unbuffered = context.unbuffered || io::stdout().is_terminal();
 
     let mut in_place = InPlace::new(context.clone());
-    let last_file_index = files.len() - 1;
+    // `$` is the last line of the last file that has any input: files after it that are empty
+    // regular files do not count.
+    let last_file_index = files
+        .iter()
+        .rposition(|path| !fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0))
+        .unwrap_or(files.len() - 1);
 
     for (index, path) in files.into_iter().enumerate() {
-        context.last_file = index == last_file_index;
+        context.last_file = index >= last_file_index;
         let mut reader = LineReader::open(&path)
             .map_err_context(|| format!("error opening input file {}", path.quote()))?;
         let output = in_place.begin(&path)?;
