@@ -65,7 +65,7 @@ pub(crate) static NEEDS_RE: LazyLock<ByteRegex> = LazyLock::new(|| {
              | \\.               # or after a consumed or escaped \
            )
            (                     # A potentially incompatible match
-              [.?|+(\[{*]        # Any magic RE character
+              [.?|+()\[{*]       # Any magic RE character
                                  # Some are operators so illegal at
                                  # BOL but they should error there,
                                  # not use them as literals.
@@ -609,6 +609,9 @@ mod tests {
     #[case::star(br"a*b", true)]
     #[case::character_class(br"[abc]", true)]
     #[case::group(br"(abc)", true)]
+    // An unmatched ) must reach the RE engine, which rejects it.
+    #[case::unmatched_close(br"a)", true)]
+    #[case::escaped_close(br"a\)", false)]
     #[case::repetition(br"{1,2}", true)]
     #[case::digit_shorthand(br"\d", true)]
     #[case::non_space_shorthand(br"\S", true)]
