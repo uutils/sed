@@ -8,6 +8,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::stdout;
 use std::path::{Path, PathBuf};
@@ -125,14 +126,22 @@ impl InPlace {
 
         // Backup original if suffix is provided
         if let Some(ref suffix) = self.in_place_suffix {
-            let mut backup_path = orig.clone();
-            let file_name = backup_path
-                .file_name()
-                .expect("Missing file name for backup")
-                .to_os_string();
-            let mut backup_name = file_name;
-            backup_name.push(suffix);
-            backup_path.set_file_name(backup_name);
+            let file_name = orig.file_name().expect("Missing file name for backup");
+            // Each `*` in the suffix stands for the file name; a suffix without one is appended.
+            let mut backup_name = OsString::new();
+            if suffix.contains('*') {
+                for (i, part) in suffix.split('*').enumerate() {
+                    if i > 0 {
+                        backup_name.push(file_name);
+                    }
+                    backup_name.push(part);
+                }
+            } else {
+                backup_name.push(file_name);
+                backup_name.push(suffix);
+            }
+            // A name with a directory part, like `bak/*`, is relative to the file's directory.
+            let backup_path = orig.with_file_name(backup_name);
 
             #[cfg(windows)]
             // Try to remove to ensure the rename won't fail on Windows.
@@ -233,6 +242,32 @@ mod tests {
         let mut ctx = minimal_context();
         ctx.in_place = true;
         ctx.in_place_suffix = Some(".bak".to_string());
+
+        let mut inplace = InPlace::new(ctx);
+        let buf = inplace.begin(file.path()).unwrap();
+        writeln!(buf, "new content").unwrap();
+        inplace.end().unwrap();
+
+        assert_eq!(read_file(file.path()), "new content\n");
+        assert_eq!(read_file(backup.path()), "original\n");
+    }
+
+    #[rstest::rstest]
+    #[case::star_at_end("old_*", "old_file.txt")]
+    #[case::star_after_prefix(".b*", ".bfile.txt")]
+    #[case::star_with_extension("*.orig", "file.txt.orig")]
+    #[case::two_stars("a*b*", "afile.txtbfile.txt")]
+    #[case::directory("bak/*", "bak/file.txt")]
+    fn test_in_place_backup_star(#[case] suffix: &str, #[case] backup_name: &str) {
+        let temp = TempDir::new().unwrap();
+        let file = temp.child("file.txt");
+        fs::create_dir(temp.child("bak").path()).unwrap();
+        let backup = temp.child(backup_name);
+        write_original(file.path(), "original\n");
+
+        let mut ctx = minimal_context();
+        ctx.in_place = true;
+        ctx.in_place_suffix = Some(suffix.to_string());
 
         let mut inplace = InPlace::new(ctx);
         let buf = inplace.begin(file.path()).unwrap();
