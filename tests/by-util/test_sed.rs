@@ -2197,6 +2197,47 @@ fn test_append_next_at_end_keeps_missing_newline_in_other_modes() -> std::io::Re
     Ok(())
 }
 
+/// When `N` finds no next line, the pattern space is printed before the
+/// text queued by `a`, `r` and `R`, as GNU sed does.
+#[rstest]
+#[case::append("a foo\nN", "1\n2\n3\n", "foo\n1\n2\n3\nfoo\n")]
+#[case::one_line("a foo\nN", "1\n", "1\nfoo\n")]
+#[case::missing_newline("a foo\nN", "1\n2\n3", "foo\n1\n2\n3\nfoo\n")]
+#[case::read_file("r input/two-lines.txt\nN", "1\n", "1\nline one\nline two\n")]
+#[case::read_line("R input/two-lines.txt\nN", "1\n", "1\nline one\n")]
+#[case::skips_rest("a foo\nN;s/^/X/", "1\n2\n3\n", "foo\nX1\n2\n3\nfoo\n")]
+fn test_append_next_at_end_prints_pattern_before_appends(
+    #[case] script: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .arg(script)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[test]
+fn test_append_next_at_end_prints_pattern_before_appends_in_other_modes() {
+    new_ucmd!()
+        .args(&["-n", "a foo\nN;p"])
+        .pipe_in("1\n2\n3\n")
+        .succeeds()
+        .stdout_is("foo\n1\n2\nfoo\n");
+    new_ucmd!()
+        .args(&["-s", "a foo\nN", "-", "input/two-lines.txt"])
+        .pipe_in("1\n2\n3\n")
+        .succeeds()
+        .stdout_is("foo\n1\n2\n3\nfoo\nfoo\nline one\nline two\n");
+    // POSIX `N` quits without printing the pattern space.
+    new_ucmd!()
+        .args(&["--posix", "a\\\nfoo\nN"])
+        .pipe_in("1\n2\n3\n")
+        .succeeds()
+        .stdout_is("foo\n1\n2\nfoo\n");
+}
+
 #[test]
 fn test_quit_exit_code() {
     new_ucmd!()
