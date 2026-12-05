@@ -2247,6 +2247,15 @@ fn test_change_command_prevents_automatic_printing() {
 }
 
 #[test]
+fn test_change_negated_range_prints_text_for_every_line() {
+    new_ucmd!()
+        .args(&["2,4!c\\X"])
+        .pipe_in("1\n2\n3\n4\n5\n6\n")
+        .succeeds()
+        .stdout_is("X\n2\n3\n4\nX\nX\n");
+}
+
+#[test]
 fn test_uppercase_delete_prevents_automatic_printing() {
     // Test 'D' command - delete up to newline and restart
     new_ucmd!()
