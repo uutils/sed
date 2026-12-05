@@ -753,6 +753,33 @@ fn test_backslash_b_is_not_an_escape() {
         .stdout_is("x\nhellbo\n");
 }
 
+// A ) that closes no group is an error, as GNU sed's "Unmatched ) or \)",
+// also when nothing else in the pattern needs a regular expression.
+#[rstest]
+#[case::bre(&["-e", r"s/a\)/X/"])]
+#[case::bre_address(&["-n", "-e", r"/a\)/p"])]
+#[case::ere(&["-E", "-e", "s/a)/X/"])]
+#[case::ere_after_group(&["-E", "-e", "s/(a))/X/"])]
+fn test_unmatched_close_paren_is_rejected(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a)\n")
+        .fails()
+        .code_is(1)
+        .stderr_contains("unopened group");
+}
+
+#[rstest]
+#[case::bre_plain(&["-e", "s/a)/X/"])]
+#[case::ere_escaped(&["-E", "-e", r"s/a\)/X/"])]
+fn test_literal_close_paren_still_matches(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a)\n")
+        .succeeds()
+        .stdout_is("X\n");
+}
+
 #[test]
 fn test_word_boundaries_without_other_regex_characters() {
     // \< and \> are word boundaries even when nothing else in the
