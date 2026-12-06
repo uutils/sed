@@ -542,6 +542,12 @@ pub fn parse_regex_for_mode(
                 if quantifier_without_atom {
                     return compilation_error(lines, line, "Invalid preceding regular expression");
                 }
+                // A backslash written as \x5c, \o134 or \d92 escapes the
+                // character after it, as in GNU sed, so one at the end of
+                // the regex has nothing to escape.
+                if result.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1 {
+                    return compilation_error(lines, line, "trailing backslash");
+                }
                 return Ok(result);
             }
             _ => result.push(line.current_byte()),
@@ -1064,6 +1070,9 @@ mod tests {
         "unterminated regular expression"
     )]
     #[case::esc_at_re_eol("/foo\\", RegexMode::Basic, "unterminated regular expression")]
+    #[case::hex_backslash_at_end(r"/\x5c/", RegexMode::Basic, "trailing backslash")]
+    #[case::octal_backslash_at_end(r"/a\o134/", RegexMode::Extended, "trailing backslash")]
+    #[case::decimal_backslash_at_end(r"/\d92\\/", RegexMode::Basic, "trailing backslash")]
     #[case::backslash_delimiter(
         "\\bad",
         RegexMode::Basic,
