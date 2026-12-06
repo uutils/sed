@@ -4091,7 +4091,7 @@ fn test_write_file_failure() {
     new_ucmd!()
         .args(&["w /xyzzy/xyzy", LINES1])
         .fails()
-        .code_is(2)
+        .code_is(4)
         .stderr_contains("sed: <script argument 1>:1:1: error: creating file '/xyzzy/xyzy':");
 }
 
