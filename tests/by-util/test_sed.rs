@@ -2149,6 +2149,27 @@ fn test_next_reads_across_files_unless_separate() {
         .stdout_is("a\nline one\nXline two\n");
 }
 
+/// `$` is the last line of the last file that has input, even when empty
+/// files follow it.
+#[rstest]
+fn test_last_line_address_before_empty_files(
+    #[values(("$!d", "c\n"), ("$=", "a\nb\n3\nc\n"), ("$!N;P;D", "a\nb\nc\n"))] case: (&str, &str),
+) {
+    let (script, expected) = case;
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("lines", "a\nb\nc\n");
+    at.write("empty", "");
+    for files in [&["lines", "empty"][..], &["lines", "empty", "empty"]] {
+        scene
+            .ucmd()
+            .arg(script)
+            .args(files)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
 /// When `N` finds no next line it prints the pattern space without adding
 /// the newline the last line lacks, as GNU sed does.
 #[rstest]
