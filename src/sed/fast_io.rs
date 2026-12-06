@@ -117,6 +117,9 @@ impl<'a> MmapLineCursor<'a> {
 pub struct ReadLineCursor {
     reader: Box<dyn BufRead>,
     buffer: Vec<u8>,
+    // Set once a read reports end of input. A terminal reports end of input
+    // once per Ctrl-D, so reading again would wait for more input.
+    eof: bool,
 }
 
 impl ReadLineCursor {
@@ -126,19 +129,28 @@ impl ReadLineCursor {
         Self {
             reader: Box::new(buf),
             buffer: Vec::new(),
+            eof: false,
         }
     }
 
     /// If a line is available, return it and its \n termination.
     fn get_line(&mut self) -> io::Result<Option<(Vec<u8>, bool)>> {
         self.buffer.clear();
+        if self.eof {
+            return Ok(None);
+        }
         // read_line *includes* the '\n' if present
         let bytes_read = self.reader.read_until(b'\n', &mut self.buffer)?;
         if bytes_read == 0 {
+            self.eof = true;
             return Ok(None);
         }
         // O(1) check whether it ended in '\n'
         let has_newline = self.buffer.ends_with(b"\n");
+        // read_until stops short of a '\n' only at the end of input.
+        if !has_newline {
+            self.eof = true;
+        }
         // strip it if you don’t want to expose it to the caller
         if has_newline {
             self.buffer.pop();
@@ -149,9 +161,13 @@ impl ReadLineCursor {
 
     /// Return true if the previously returned line was the last one.
     fn last_line(&mut self) -> io::Result<bool> {
+        if self.eof {
+            return Ok(true);
+        }
         // FIXME(rust-lang#86423): Replace with BufRead::has_data_left()
         // when/if method becomes stable.
-        Ok(self.reader.fill_buf()?.is_empty())
+        self.eof = self.reader.fill_buf()?.is_empty();
+        Ok(self.eof)
     }
 }
 
@@ -2009,5 +2025,46 @@ mod tests {
         let mut out = String::new();
         file.read_to_string(&mut out).unwrap();
         assert_eq!(out, "baz\n");
+    }
+
+    /// A reader like a terminal: it reports end of input once, then has more.
+    struct EofOnceReader {
+        reads: Vec<&'static [u8]>,
+    }
+
+    impl Read for EofOnceReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.reads.is_empty() {
+                return Ok(0);
+            }
+            let data = self.reads.remove(0);
+            buf[..data.len()].copy_from_slice(data);
+            Ok(data.len())
+        }
+    }
+
+    #[test]
+    fn test_read_cursor_stops_at_first_end_of_input() {
+        // "1\n", then Ctrl-D (a read of 0 bytes), then more input.
+        let reader = EofOnceReader {
+            reads: vec![b"1\n", b"", b"2\n"],
+        };
+        let mut cursor = ReadLineCursor::new(reader);
+        assert_eq!(cursor.get_line().unwrap(), Some((b"1".to_vec(), true)));
+        assert!(cursor.last_line().unwrap());
+        // Must not read past the end of input that last_line() saw.
+        assert_eq!(cursor.get_line().unwrap(), None);
+        assert!(cursor.last_line().unwrap());
+    }
+
+    #[test]
+    fn test_read_cursor_get_line_end_of_input_is_final() {
+        let reader = EofOnceReader {
+            reads: vec![b"1", b"", b"2\n"],
+        };
+        let mut cursor = ReadLineCursor::new(reader);
+        assert_eq!(cursor.get_line().unwrap(), Some((b"1".to_vec(), false)));
+        assert_eq!(cursor.get_line().unwrap(), None);
+        assert_eq!(cursor.get_line().unwrap(), None);
     }
 }
