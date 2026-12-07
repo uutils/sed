@@ -29,7 +29,7 @@ jobs:
       - name: Install mdbook
         uses: taiki-e/install-action@v2
         with:
-          tool: mdbook@0.5.0
+          tool: mdbook@0.5.4
 
       - name: Build documentation
         run: mdbook build docs
