@@ -3239,6 +3239,16 @@ fn in_place_edit_replace() -> std::io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn in_place_edit_without_files_is_an_error() {
+    new_ucmd!()
+        .args(&["-n", "-i", "-e", "p"])
+        .pipe_in("a\n")
+        .fails()
+        .code_is(1)
+        .stderr_only("sed: no input files\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn in_place_edit_read_only_file() -> std::io::Result<()> {
