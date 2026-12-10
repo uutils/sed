@@ -214,6 +214,13 @@ pub fn runtime_error<T>(location: &ScriptLocation, msg: impl ToString) -> UResul
     location_error(location, msg, 2)
 }
 
+/// Fail with msg as an I/O error at the command's location, such as an
+/// output file that cannot be created.
+/// The error's exit code is 4.
+pub fn io_error<T>(location: &ScriptLocation, msg: impl ToString) -> UResult<T> {
+    location_error(location, msg, 4)
+}
+
 /// Fail with msg as a runtime error at the command's and input's location.
 /// This is to be used in cases where the error depends on both, for example,
 /// a fancy regular expression applied on invalid UTF-8 input.
