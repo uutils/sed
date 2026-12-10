@@ -66,6 +66,14 @@ fn test_silent_alias() {
 }
 
 #[test]
+fn test_missing_script_file_exit_code() {
+    new_ucmd!()
+        .args(&["-f", "no-such-script-file.sed"])
+        .fails_with_code(4)
+        .stderr_contains("no-such-script-file.sed");
+}
+
+#[test]
 fn test_missing_script_argument() {
     new_ucmd!()
         .args(&["-n"])
