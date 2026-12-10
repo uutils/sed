@@ -743,9 +743,14 @@ fn process_file(
                 }
                 'c' => {
                     // At range end replace pattern space with text and
-                    // start the next cycle.
+                    // start the next cycle. A negated command is outside
+                    // its range, so it prints on every line it selects.
                     pattern.clear();
-                    if command.addr2.is_none() || context.last_address || reader.last_line()? {
+                    if command.addr2.is_none()
+                        || command.non_select
+                        || context.last_address
+                        || reader.last_line()?
+                    {
                         let text = extract_variant!(command, Text);
                         output.write_bytes(text.as_ref())?;
                     }
