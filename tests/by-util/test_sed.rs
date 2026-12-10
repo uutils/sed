@@ -837,6 +837,40 @@ fn test_trailing_backslash_c_in_delimited_string_does_not_panic(
         .stderr_contains(message);
 }
 
+// A backslash written as \x5c, \o134 or \d92 escapes the next character,
+// so one at the end of a regex is an error, as in GNU sed.
+#[rstest]
+#[case::substitute(&[r"s/\x5c/X/"])]
+#[case::after_text(&[r"s/a\x5c/X/"])]
+#[case::octal(&[r"s/\o134/X/"])]
+#[case::decimal(&[r"s/\d92/X/"])]
+#[case::escaped_backslash_after(&[r"s/\x5c\\/X/"])]
+#[case::address(&[r"/\x5c/d"])]
+#[case::ere(&["-E", r"s/\x5c/X/"])]
+fn test_escaped_backslash_at_regex_end_is_an_error(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .fails()
+        .code_is(1)
+        .stderr_contains("trailing backslash");
+}
+
+#[rstest]
+#[case::escapes_dot(r"s/\x5c./X/", "a\\.b.\n", "a\\Xb.\n")]
+#[case::pair(r"s/\x5c\x5c/X/", "a\\b\n", "aXb\n")]
+#[case::in_bracket(r"s/[\x5c]/X/", "a\\b\n", "aXb\n")]
+fn test_escaped_backslash_inside_regex(
+    #[case] script: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .arg(script)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
 #[rstest]
 #[case::upper_d(r"s/\D/X/", "aDb1\n", "aXb1\n")]
 #[case::upper_a(r"s/\A/X/", "xAy\n", "xXy\n")]
