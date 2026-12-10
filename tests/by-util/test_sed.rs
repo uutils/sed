@@ -692,6 +692,31 @@ fn test_bracket_literal_open_bracket(#[values(r"s/[\[]/X/g", r"s/[[]/X/g")] scri
         .stdout_is("aXb\n");
 }
 
+// Inside a class the regex crate reads &&, ~~ and -- as set operations, but in a
+// bracket expression they are ordinary members, and so are a \ or [ written as
+// an escape.
+#[rstest]
+#[case::double_ampersand(r"s/[a&&b]/X/g", "a&b\n", "XXX\n")]
+#[case::double_tilde(r"s/[~~]/X/g", "c~d\n", "cXd\n")]
+#[case::range_ending_in_dash(r"s/[!--]/X/g", "d-e&\n", "dXeX\n")]
+#[case::range_starting_with_dash(r"s/[--x]/X/g", "-x.\n", "XXX\n")]
+#[case::range_from_dash_to_dash(r"s/[---]/X/g", "a-b\n", "aXb\n")]
+#[case::negated_range_starting_with_dash(r"s/[^--x]/X/g", "a-b,c\n", "a-bXc\n")]
+#[case::escaped_backslash(r"s/[\x5c]/\//g", "C:\\Users\\me\n", "C:/Users/me\n")]
+#[case::escaped_open_bracket(r"s/[\x5b]/X/g", "a[b\n", "aXb\n")]
+#[case::escaped_ampersands(r"s/[\x26\x26]/X/g", "a&b\n", "aXb\n")]
+fn test_bracket_set_operators_are_literal(
+    #[case] script: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&["-e", script])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
 #[test]
 fn test_bracket_backslash_b_is_not_backspace() {
     // sed has no \b character escape, so [\b] holds a backslash and a b.
@@ -3057,6 +3082,42 @@ fn list_command(#[case] args: &[&str], #[case] expected: &str) {
     check_output(args, expected);
 }
 
+#[test]
+fn list_default_wrap_width() {
+    new_ucmd!()
+        .args(&["-n", "l"])
+        .pipe_in(format!("{}\n", "a".repeat(70)))
+        .succeeds()
+        .stdout_is(format!("{}\\\na$\n", "a".repeat(69)));
+}
+
+#[rstest]
+#[case::cli(&["-l", "5", "l"], "abcd\\\nefgh\\\nij$\n")]
+#[case::command(&["-l", "5", "l 7"], "abcdef\\\nghij$\n")]
+#[case::cli_zero(&["-l", "0", "l"], "abcdefghij$\n")]
+#[case::command_zero(&["-l", "5", "l 0"], "abcdefghij$\n")]
+#[case::command_overrides_cli_zero(&["-l", "0", "l 5"], "abcd\\\nefgh\\\nij$\n")]
+#[case::one(&["-l", "1", "l"], "\\\na\\\nb\\\nc\\\nd\\\ne\\\nf\\\ng\\\nh\\\ni\\\nj$\n")]
+fn list_wrap_width(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .arg("-n")
+        .args(args)
+        .pipe_in("abcdefghij\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[rstest]
+#[case::unwrapped("l 0", format!("{}$\n", "\\001".repeat(2048)))]
+#[case::wrapped("l 4101", format!("{}\\\n{}$\n", "\\001".repeat(1025), "\\001".repeat(1023)))]
+fn list_long_line(#[case] script: &str, #[case] expected: String) {
+    new_ucmd!()
+        .args(&["-n", script])
+        .pipe_in(format!("{}\n", "\x01".repeat(2048)))
+        .succeeds()
+        .stdout_is(expected);
+}
+
 #[rstest]
 #[case::filename_file(&["-n", r"F", LINES1], "filename_file")]
 // Non-ASCII filename
@@ -3175,6 +3236,28 @@ fn in_place_edit_replace() -> std::io::Result<()> {
     let actual = std::fs::read_to_string(&path)?;
 
     assert_eq!(actual, "hello, universe\n");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn in_place_edit_read_only_file() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("input");
+
+    std::fs::write(&path, "hello, world\n")?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+
+    new_ucmd!()
+        .args(&["-i", "s/world/universe/", path.to_str().unwrap()])
+        .succeeds();
+
+    assert_eq!(std::fs::read_to_string(&path)?, "hello, universe\n");
+    let mode = std::fs::metadata(&path)?.permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o444);
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
     Ok(())
 }
 

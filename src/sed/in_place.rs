@@ -102,9 +102,9 @@ impl InPlace {
             fs::set_permissions(temp_file.path(), perms)?;
         }
 
-        let output = OutputBuffer::new(Box::new(
-            temp_file.reopen().expect("reopening NamedTempFile"),
-        ));
+        // Write through the descriptor opened at creation: reopening the
+        // path would fail once the original's mode lacks write permission.
+        let output = OutputBuffer::new(Box::new(temp_file.as_file().try_clone()?));
         self.output = output;
         self.temp_file = Some(temp_file);
         self.original_path = Some(file_name.to_path_buf());
