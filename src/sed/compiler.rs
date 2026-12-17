@@ -984,8 +984,8 @@ pub fn compile_replacement(
                     }
 
                     match line.current() {
-                        // \0 - \9
-                        c @ '0'..='9' => {
+                        // \0 - \9, unless the digit is the delimiter
+                        c @ '0'..='9' if c != delimiter => {
                             let ref_num = c.to_digit(10).unwrap();
 
                             if !literal.is_empty() {
