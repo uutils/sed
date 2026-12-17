@@ -998,6 +998,20 @@ fn address_backref_in_c_locale() {
         .stdout_is_bytes(b"aba\n");
 }
 
+/// An escaped digit that is also the s delimiter is that digit, not a back-reference.
+#[rstest]
+#[case::zero(r"s0a0\00", "0bc\n")]
+#[case::without_group(r"s1a1\11", "1bc\n")]
+#[case::with_group(r"s1(a)1\11", "1bc\n")]
+#[case::after_reference(r"s2(a)2\1\22", "a2bc\n")]
+fn subst_escaped_digit_delimiter_is_literal(#[case] script: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-E", script])
+        .pipe_in("abc\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
 /// Allow substitution back-references in byte mode.
 #[test]
 fn subst_backref_in_c_locale() {
