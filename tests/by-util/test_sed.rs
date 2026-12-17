@@ -868,15 +868,13 @@ fn test_unknown_regex_escape_is_literal_in_ere_and_address() {
         .stdout_is("D\n");
 }
 
-// \u and \U digits that are not a Unicode scalar value (a surrogate or
-// a value above U+10FFFF) are not an escape: the letter stands for
-// itself, as with too few digits.
+// A pattern treats an invalid Unicode escape as the bare letter and digits.
+// In a replacement, \u and \U change the case of the following text.
 #[rstest]
 #[case::regex_surrogate(r"s/\ud800/x/", "a\n")]
 #[case::regex_above_max(r"s/\Udeadbeef/x/", "a\n")]
-// The replacement side goes through the same escape parsing.
-#[case::replacement_surrogate(r"s/a/\ud800/", "ud800\n")]
-#[case::replacement_above_max(r"s/a/\Udeadbeef/", "Udeadbeef\n")]
+#[case::replacement_surrogate(r"s/a/\ud800/", "D800\n")]
+#[case::replacement_above_max(r"s/a/\Udeadbeef/", "DEADBEEF\n")]
 fn test_invalid_unicode_escape_does_not_panic(#[case] script: &str, #[case] expected: &str) {
     new_ucmd!()
         .arg(script)
@@ -1045,6 +1043,109 @@ fn subst_backref_allowed_in_c_utf8_locale() {
         .pipe_in("aa\n")
         .succeeds()
         .stdout_is_bytes(b"X\n");
+}
+
+/// Case conversion applies to literals, whole matches and captures, and
+/// starts afresh for each substitution made by the g flag.
+#[rstest]
+#[case::upper(r"s/b.*/\U&/", "abc def\n", "aBC DEF\n")]
+#[case::upper_first(r"s/b.*/\u&/", "abc def\n", "aBc def\n")]
+#[case::lower(r"s/B.*/\L&/", "ABC DEF\n", "Abc def\n")]
+#[case::lower_first(r"s/B.*/\l&/", "ABC DEF\n", "AbC DEF\n")]
+#[case::end(r"s/.*/\U&\Eabc/", "abc\n", "ABCabc\n")]
+#[case::cancel_next(r"s/.*/\u\E&/", "abc\n", "abc\n")]
+#[case::switch(r"s/a/\Uab\LCD/", "a\n", "ABcd\n")]
+#[case::last_lower(r"s/.*/\u\l&/", "ABC\n", "aBC\n")]
+#[case::last_upper(r"s/.*/\l\u&/", "abc\n", "Abc\n")]
+#[case::lower_then_upper(r"s/.*/\U\l&/", "Abc\n", "aBC\n")]
+#[case::upper_then_lower(r"s/.*/\L\u&/", "aBC\n", "Abc\n")]
+#[case::nonletter(r"s/x/\u123abc/", "x\n", "123abc\n")]
+#[case::backrefs(r"s/(a)(b)/\U\1-\2/", "ab\n", "A-B\n")]
+#[case::empty_capture(r"s/(b?)-/\u\1x/g", "-b-\n", "XBx\n")]
+#[case::two_empty_captures(r"s/(a?)(b?)-/\u\1\2xy/g", "-b-\n", "xyBxy\n")]
+#[case::two_unmatched_captures(r"s/(a)?(b)?-/\U\l\1\2xy/", "-\n", "XY\n")]
+#[case::override_after_empty(r"s/(a?)-/\u\1\lAB/", "-\n", "aB\n")]
+#[case::unmatched_capture(r"s/(a)*/\u\1x/g", "-\n", "X-X\n")]
+#[case::reset_between_matches(r"s/(b?)-/x\u\1/g", "a-b-\n", "axxB\n")]
+#[case::numbered_global(r"s/(.)/\u\1/2g", "abc\n", "aBC\n")]
+#[case::digits_after_u(r"s/a/\u0041/", "a\n", "0041\n")]
+#[case::digits_after_upper_u(r"s/a/\U00000041/", "a\n", "00000041\n")]
+fn subst_case_conversion(
+    #[case] script: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+    #[values("C", "C.UTF-8")] locale: &str,
+) {
+    new_ucmd!()
+        .env("LC_ALL", locale)
+        .args(&["-E", script])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
+/// With --posix the five case escapes produce literal letters, even before digits.
+#[rstest]
+#[case::directives(r"s/./\U\L\u\l\E&/", "ULulEa\n")]
+#[case::short_unicode(r"s/./\u0041/", "u0041\n")]
+#[case::long_unicode(r"s/./\U00000041/", "U00000041\n")]
+fn subst_case_conversion_disabled_under_posix(#[case] script: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["--posix", script])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+/// UTF-8 case conversion maps each character to a single character.
+#[rstest]
+#[case::upper(r"s/.*/\U&/", "ßᾀﬀéд𐐨\n", "ßᾈﬀÉД𐐀\n")]
+#[case::lower(r"s/.*/\L&/", "İÉД𐐀\n", "iéд𐐨\n")]
+#[case::first(r"s/.*/\u&/", "éà\n", "Éà\n")]
+fn subst_case_conversion_utf8(#[case] script: &str, #[case] input: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg(script)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
+/// An invalid byte consumes a pending single conversion but leaves persistent conversion active.
+#[rstest]
+#[case::upper(b"s/x/\\Uabc\xFFdef/\n", b"ABC\xFFDEF\n")]
+#[case::lower(b"s/x/\\LABC\xFFDEF/\n", b"abc\xFFdef\n")]
+#[case::single(b"s/x/\\u\xFFabc/\n", b"\xFFabc\n")]
+#[case::whole_match(b"s/x/\\Ua\xFF&def/\n", b"A\xFFXDEF\n")]
+fn subst_case_conversion_invalid_utf8(#[case] script: &[u8], #[case] expected: &[u8]) {
+    let mut file = NamedTempFile::new().expect("create temporary sed script");
+    file.write_all(script).expect("write temporary sed script");
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .args(&["-f", script_path(&file)])
+        .pipe_in("x\n")
+        .succeeds()
+        .stdout_is_bytes(expected);
+}
+
+#[test]
+fn subst_case_conversion_byte_mode_only_changes_ascii() {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .arg(r"s/.*/\U&/")
+        .pipe_in(b"abc\xFF\xc3\xa9def\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"ABC\xFF\xc3\xa9DEF\n");
+}
+
+#[rstest]
+fn subst_escaped_case_delimiter(#[values('U', 'L', 'u', 'l', 'E')] delimiter: char) {
+    let script = format!(r"s{delimiter}a{delimiter}\{delimiter}{delimiter}");
+    new_ucmd!()
+        .arg(script)
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is(format!("{delimiter}\n"));
 }
 
 /// Match non-UTF-8 input bytes with byte escapes in byte mode.

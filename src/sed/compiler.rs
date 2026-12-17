@@ -950,11 +950,23 @@ fn compile_regex(
     Ok(Some(compiled))
 }
 
+fn case_part(c: char) -> Option<ReplacementPart> {
+    match c {
+        'U' => Some(ReplacementPart::Upper),
+        'L' => Some(ReplacementPart::Lower),
+        'u' => Some(ReplacementPart::UpperFirst),
+        'l' => Some(ReplacementPart::LowerFirst),
+        'E' => Some(ReplacementPart::End),
+        _ => None,
+    }
+}
+
 /// Compile a regular expression replacement string according to character mode.
 pub fn compile_replacement(
     lines: &mut ScriptLineProvider,
     line: &mut ScriptCharProvider,
     character_mode: CharacterMode,
+    posix: bool,
 ) -> UResult<ReplacementTemplate> {
     let mut parts = Vec::new();
     let mut literal = Vec::new();
@@ -1017,9 +1029,22 @@ pub fn compile_replacement(
                             line.advance();
                         }
 
-                        // other escape sequences
-                        _ => {
-                            if let Some(decoded) = parse_char_escape(lines, line)? {
+                        c => {
+                            // GNU reserves these letters for case conversion. POSIX
+                            // mode copies them literally, including u and U.
+                            if let Some(part) = case_part(c) {
+                                if posix {
+                                    literal.push(line.current_byte());
+                                } else {
+                                    if !literal.is_empty() {
+                                        parts.push(ReplacementPart::Literal(std::mem::take(
+                                            &mut literal,
+                                        )));
+                                    }
+                                    parts.push(part);
+                                }
+                                line.advance();
+                            } else if let Some(decoded) = parse_char_escape(lines, line)? {
                                 push_script_char(&mut literal, decoded, character_mode);
                             } else {
                                 literal.push(line.current_byte());
@@ -1125,7 +1150,7 @@ fn compile_subst_command(
     )?;
     let mut subst = Box::new(Substitution::default());
 
-    subst.replacement = compile_replacement(lines, line, context.character_mode)?;
+    subst.replacement = compile_replacement(lines, line, context.character_mode, context.posix)?;
     compile_subst_flags(lines, line, &mut subst, context)?;
 
     // Compile regex with now known modifier flags.
@@ -2576,7 +2601,7 @@ mod tests {
         lines: &mut ScriptLineProvider,
         line: &mut ScriptCharProvider,
     ) -> UResult<ReplacementTemplate> {
-        compile_replacement(lines, line, CharacterMode::Utf8)
+        compile_replacement(lines, line, CharacterMode::Utf8, false)
     }
 
     #[rstest]
@@ -2596,10 +2621,32 @@ mod tests {
     ) {
         let mut lines = ScriptLineProvider::new(vec![]);
         let mut chars = ScriptCharProvider::new(script);
-        let template = compile_replacement(&mut lines, &mut chars, mode).unwrap();
+        let template = compile_replacement(&mut lines, &mut chars, mode, false).unwrap();
 
         assert_eq!(template.parts.len(), 1);
         assert!(matches!(&template.parts[0], ReplacementPart::Literal(s) if s == expected));
+    }
+
+    #[test]
+    fn test_compile_replacement_case_conversion() {
+        let (mut lines, mut chars) = make_providers(r"/\Uab\L\1\E\u&\lX/");
+        let template = compile_replacement_utf8(&mut lines, &mut chars).unwrap();
+
+        assert!(matches!(
+            template.parts.as_slice(),
+            [
+                ReplacementPart::Upper,
+                ReplacementPart::Literal(ab),
+                ReplacementPart::Lower,
+                ReplacementPart::Group(1),
+                ReplacementPart::End,
+                ReplacementPart::UpperFirst,
+                ReplacementPart::WholeMatch,
+                ReplacementPart::LowerFirst,
+                ReplacementPart::Literal(x),
+            ] if ab == b"ab" && x == b"X"
+        ));
+        assert_eq!(template.max_group_number, 1);
     }
 
     #[test]

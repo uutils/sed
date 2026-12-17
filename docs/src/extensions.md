@@ -31,6 +31,10 @@ Below is a list of these extensions and incompatibilities.
 * Address steps can be specified in the form of start~step and start,~step
   ranges.
 * Address 0 can be used in the `r` command to prepend a file.
+* In `s///` replacements, `\U` switches to uppercase and `\L` to lowercase.
+  `\u` uppercases just the next character and `\l` lowercases it. `\E` ends
+  conversion and cancels any pending change. Case conversion starts afresh
+  for each match and is disabled with `--posix`.
 
 ## Supported BSD and GNU extensions
 * The second address in a range can be specified as a relative address with +N.
@@ -39,8 +43,8 @@ Below is a list of these extensions and incompatibilities.
   `--in-place=.bak`); BSD's `-i .bak` and `-i ''` are not supported.
 
 ## New extensions
-* Unicode characters can be specified in regular expression pattern, replacement
-  and transliteration sequences using `\uXXXX` or `\UXXXXXXXX` sequences.
+* Unicode characters can be specified in regular expression patterns and
+  transliteration strings using `\uXXXX` or `\UXXXXXXXX`.
 * On a terminal, script errors also quote the script line and underline the
   character at fault (`UUTILS_DIAG=always` or `never` overrides this):
   ```
@@ -61,6 +65,9 @@ that aren't compatible with GNU sed or POSIX.
   escapes rather than as octal UTF-8 byte sequences.
 
 ## Incompatibilities
+* Replacement case conversion uses simple Unicode mappings in UTF-8 mode.
+  In byte mode it changes only ASCII letters. GNU _sed_ can also change
+  non-ASCII bytes in the `C` locale, depending on the platform.
 * Similarly to GNU _sed_, input is processed as raw bytes or as valid UTF-8
   (this includes 7-bit ASCII) based on the locale as specified by the
   `LC_ALL`, `LC_CTYPE`, and `LANG` environment variables,
