@@ -1245,6 +1245,9 @@ pub fn compile_subst_flags(
             }
 
             'p' => {
+                if subst.print_flag {
+                    return compilation_error(lines, line, "multiple `p' options to `s' command");
+                }
                 subst.print_flag = true;
                 // 'p' is applied before 'e' iff 'e' has not been seen yet.
                 subst.p_before_e = !subst.execute;
@@ -2722,6 +2725,8 @@ mod tests {
 
     #[rstest]
     #[case::multiple_g("gpg", ":3: error: multiple `g' options to `s' command")]
+    #[case::multiple_p("pgp", ":3: error: multiple `p' options to `s' command")]
+    #[case::multiple_p_adjacent("pp", ":2: error: multiple `p' options to `s' command")]
     #[case::multiple_numbers("2g3", ":3: error: multiple number options to `s' command")]
     #[case::w_missing_filename("w ", "missing file path")]
     #[case::invalid_flag("z", "invalid substitute flag")]
