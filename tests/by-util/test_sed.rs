@@ -4330,7 +4330,7 @@ fn test_print_first_line_no_newline() {
 // v999.0.0
 #[case::newer_major(
     "v999",
-    "sed: <script argument 1>:1:5: error: invalid version of sed\n"
+    "sed: <script argument 1>:1:5: error: expected newer version of sed\n"
 )]
 fn test_invalid_version(#[case] script: &str, #[case] expected: &str) {
     new_ucmd!().arg(script).fails().stderr_is(expected);
@@ -4339,7 +4339,75 @@ fn test_invalid_version(#[case] script: &str, #[case] expected: &str) {
 // A lone major version means v4.0.0, and a bare v defaults to v4.9.0.
 #[rstest]
 fn test_valid_version(#[values("v4.9", "v4", "v")] script: &str) {
-    new_ucmd!().arg(script).succeeds();
+    new_ucmd!()
+        .arg(script)
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is("a\n");
+}
+
+#[test]
+fn test_version_older_components_succeed() {
+    // 3.99 and 4.8.99 are older than 4.9 even though a component is large.
+    for script in ["v3.99", "v4.8.99"] {
+        new_ucmd!()
+            .args(&[script])
+            .pipe_in("a\n")
+            .succeeds()
+            .stdout_is("a\n");
+    }
+}
+
+#[test]
+fn test_version_patch_on_current_is_newer() {
+    // GNU sed 4.9 advertises two components, so v4.9.0 is newer than 4.9.
+    new_ucmd!()
+        .args(&["v4.9.0"])
+        .fails()
+        .stderr_contains("expected newer version of sed");
+}
+
+#[test]
+fn test_version_stops_at_semicolon() {
+    new_ucmd!()
+        .args(&["v;s/a/A/"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is("A\n");
+}
+
+#[test]
+fn test_version_accepts_addresses() {
+    new_ucmd!()
+        .args(&["1v"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is("a\n");
+}
+
+#[test]
+fn test_version_stops_at_brace_hash_and_blank_before_semicolon() {
+    for script in ["1{v4.9}", "1{v4.9 }", "v4.9#c"] {
+        new_ucmd!()
+            .args(&[script])
+            .pipe_in("a\n")
+            .succeeds()
+            .stdout_is("a\n");
+    }
+
+    new_ucmd!()
+        .args(&["v4.9 ;s/a/A/"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is("A\n");
+}
+
+#[test]
+fn test_version_component_overflows_u32() {
+    new_ucmd!()
+        .args(&["v4294967296"])
+        .fails()
+        .stderr_contains("invalid version of sed");
 }
 
 //--posix should reject GNU substitute flags i/I https://github.com/uutils/sed/issues/401
