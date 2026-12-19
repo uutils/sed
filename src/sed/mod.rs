@@ -316,6 +316,10 @@ fn get_scripts_files(matches: &ArgMatches) -> UResult<(Vec<ScriptValue>, Vec<Pat
 
     // Read from stdin if no file has been specified.
     if files.is_empty() {
+        // In-place editing has no stdin to rewrite.
+        if matches.contains_id("in-place") {
+            return Err(USimpleError::new(1, "no input files"));
+        }
         files.push(PathBuf::from("-"));
     }
 
