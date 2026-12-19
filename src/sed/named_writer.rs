@@ -8,7 +8,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-use crate::sed::error_handling::{ScriptLocation, runtime_error};
+use crate::sed::error_handling::{ScriptLocation, io_error, runtime_error};
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
@@ -54,7 +54,7 @@ impl NamedWriter {
                 .truncate(true)
                 .open(&path)
                 .map_err(|e| {
-                    runtime_error::<()>(&location, format!("creating file {}: {}", path.quote(), e))
+                    io_error::<()>(&location, format!("creating file {}: {}", path.quote(), e))
                         .unwrap_err()
                 })?;
             Sink::File(BufWriter::new(file))
