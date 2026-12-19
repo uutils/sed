@@ -829,6 +829,15 @@ fn process_file(
                     continue 'lines;
                 }
                 'N' => {
+                    // With no next line, GNU sed ends the cycle here, so the
+                    // pattern space is printed before the queued appends.
+                    // POSIX `N` quits without printing (handled below).
+                    if !context.posix
+                        && reader.last_line()?
+                        && (context.last_file || context.separate)
+                    {
+                        break;
+                    }
                     flush_appends(output, context)?;
                     // Append to pattern `\n` and the next line
                     // Rather than reading input here, which would result
