@@ -717,6 +717,46 @@ fn test_bracket_set_operators_are_literal(
         .stdout_is(expected);
 }
 
+#[rstest]
+#[case::known_name("s/[:alpha:]/X/")]
+#[case::negated("s/[^:alpha:]/X/")]
+#[case::unknown_name("s/[:foo:]/X/")]
+#[case::single_letter("s/[:a:]/X/")]
+#[case::name_with_space("s/[:al pha:]/X/")]
+#[case::address("/[:alpha:]/d")]
+fn test_single_bracket_character_class_is_rejected(#[case] script: &str) {
+    new_ucmd!()
+        .args(&["-e", script])
+        .fails()
+        .code_is(4)
+        .stderr_contains("character class syntax is [[:space:]], not [:space:]");
+}
+
+#[rstest]
+#[case::only_colons("s/[:::]/X/g", "a:b\n", "aXb\n")]
+#[case::no_final_colon("s/[:a]/X/g", "a:b\n", "XXb\n")]
+#[case::single_colon("s/[:]/X/g", "a:b]=.-1\n", "aXb]=.-1\n")]
+#[case::two_colons("s/[::]/X/g", "a:b]=.-1\n", "aXb]=.-1\n")]
+#[case::no_initial_colon("s/[a:]/X/g", "a:b]=.-1\n", "XXb]=.-1\n")]
+#[case::colon_in_middle("s/[:a:b]/X/g", "a:b]=.-1\n", "XXX]=.-1\n")]
+#[case::colon_at_end("s/[b:a:]/X/g", "a:b]=.-1\n", "XXX]=.-1\n")]
+#[case::leading_close_bracket("s/[]:a:]/X/g", "a:b]=.-1\n", "XXbX=.-1\n")]
+#[case::equals_signs("s/[=a=]/X/g", "a:b]=.-1\n", "X:b]X.-1\n")]
+#[case::dots("s/[.a.]/X/g", "a:b]=.-1\n", "X:b]=X-1\n")]
+#[case::range("s/[:a-c:]/X/g", "a:b]=.-1\n", "XXX]=.-1\n")]
+#[case::nested_class("s/[:[:alpha:]:]/X/g", "a:b]=.-1\n", "XXX]=.-1\n")]
+fn test_bracket_with_colons_is_a_set(
+    #[case] script: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&["-e", script])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
 #[test]
 fn test_bracket_backslash_b_is_not_backspace() {
     // sed has no \b character escape, so [\b] holds a backslash and a b.

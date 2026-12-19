@@ -169,14 +169,15 @@ fn render_snippet(
 }
 
 /// Fail with msg as a compile error at the provider location.
-/// The error's exit code is 1 (compilation phase).
-pub fn compilation_error<T>(
+/// The error's exit code is as specified.
+fn provider_error<T>(
     lines: &ScriptLineProvider,
     line: &ScriptCharProvider,
     msg: impl ToString,
+    exit_code: i32,
 ) -> UResult<T> {
     Err(USimpleError::new(
-        1,
+        exit_code,
         script_error(
             lines.get_input_name(),
             lines.get_line_number(),
@@ -185,6 +186,26 @@ pub fn compilation_error<T>(
             msg,
         ),
     ))
+}
+
+/// Fail with msg as a compile error at the provider location.
+/// The error's exit code is 1 (compilation phase).
+pub fn compilation_error<T>(
+    lines: &ScriptLineProvider,
+    line: &ScriptCharProvider,
+    msg: impl ToString,
+) -> UResult<T> {
+    provider_error(lines, line, msg, 1)
+}
+
+/// Fail with msg as a bracket expression syntax error at the provider location.
+/// The error's exit code is 4, as in GNU sed.
+pub fn bracket_syntax_error<T>(
+    lines: &ScriptLineProvider,
+    line: &ScriptCharProvider,
+    msg: impl ToString,
+) -> UResult<T> {
+    provider_error(lines, line, msg, 4)
 }
 
 /// Fail with msg as a compilation error at the command's location.

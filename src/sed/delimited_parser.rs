@@ -9,7 +9,7 @@
 // file that was distributed with this source code.
 
 use crate::sed::command::{CharacterMode, ParsedTransliteration, RE_DUP_MAX, RegexMode};
-use crate::sed::error_handling::compilation_error;
+use crate::sed::error_handling::{bracket_syntax_error, compilation_error};
 use crate::sed::script_char_provider::ScriptCharProvider;
 use crate::sed::script_line_provider::ScriptLineProvider;
 
@@ -292,6 +292,7 @@ fn parse_character_class(
 
     let members_start = result.len();
     let mut raw_dash_end = None;
+    let mut has_nested = false;
 
     // Optional leading ']' inside the class
     if !line.eol() && line.current() == ']' {
@@ -303,6 +304,22 @@ fn parse_character_class(
         let ch = line.current();
 
         if ch == ']' {
+            let members = &result[members_start..];
+
+            // GNU sed rejects [:name:] as a misspelled [[:name:]],
+            // except when it has only colons, a range or nested construct.
+            if members.starts_with(b":")
+                && members.ends_with(b":")
+                && members.iter().any(|&byte| byte != b':')
+                && raw_dash_end.is_none()
+                && !has_nested
+            {
+                return bracket_syntax_error(
+                    lines,
+                    line,
+                    "character class syntax is [[:space:]], not [:space:]",
+                );
+            }
             result.push(b']');
             line.advance();
             return Ok(result);
@@ -335,6 +352,7 @@ fn parse_character_class(
                             result.push(marker as u8);
                             result.push(b']');
                             terminated = true;
+                            has_nested = true;
                             break;
                         }
                         // False alarm, just part of the inner name
