@@ -14,7 +14,7 @@ use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
 
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UResult};
+use uucore::error::{FromIo, UResult, USimpleError};
 
 #[derive(Debug, PartialEq)]
 /// The specification of a script: through a string or a file
@@ -141,8 +141,10 @@ impl ScriptLineProvider {
                         line_number: 0,
                     };
                 } else {
+                    // An unreadable script file is a fatal I/O error: exit 4.
                     let file = File::open(p)
-                        .map_err_context(|| format!("error opening script file {}", p.quote()))?;
+                        .map_err_context(|| format!("error opening script file {}", p.quote()))
+                        .map_err(|e| USimpleError::new(4, e.to_string()))?;
                     self.state = State::Active {
                         index: next_index,
                         reader: Box::new(BufReader::new(file)),
