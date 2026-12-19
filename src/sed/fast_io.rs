@@ -356,9 +356,11 @@ impl IOChunkContent<'_> {
     #[cfg(unix)]
     unsafe fn as_str_unchecked(&self) -> &str {
         match self {
+            // SAFETY: the caller guarantees `content` is valid UTF-8.
             IOChunkContent::MmapInput { content, .. } => unsafe {
                 std::str::from_utf8_unchecked(content)
             },
+            // SAFETY: the caller guarantees `content` is valid UTF-8.
             IOChunkContent::Owned { content, .. } => unsafe {
                 std::str::from_utf8_unchecked(content)
             },
@@ -392,8 +394,10 @@ impl FastCopy {
     pub fn new<T: AsRawFd + ?Sized>(f: &T) -> Self {
         let fd = f.as_raw_fd();
 
+        // SAFETY: `libc::stat` is plain integers, so all-zero is a valid value.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
 
+        // SAFETY: `st` is a valid, writable `libc::stat`; a bad `fd` only yields EBADF.
         let ret = unsafe { libc::fstat(fd, &raw mut st) };
         if ret == -1 {
             // All fstat errors are programmer rather user faults
@@ -473,6 +477,7 @@ impl<'a> LineReader<'a> {
 
         #[cfg(unix)]
         {
+            // SAFETY: assumes the input file is not modified while mapped (cannot be enforced).
             match unsafe { Mmap::map(&file) } {
                 Ok(mapped_file) => {
                     // SAFETY: mmap owns the data and lives in the same variant
@@ -760,6 +765,7 @@ impl OutputBuffer {
                 // when old_chunk is already borrowed.
                 let (flush_action, reset) = if let Some(old_chunk) = self.mmap_chunk.as_mut() {
                     // Coalesce if adjacent.
+                    // SAFETY: `out_ptr + len` is within (or one past) the live input mapping.
                     if unsafe { old_chunk.out_ptr.add(old_chunk.len) } == new_ptr {
                         // Coalesce.
                         old_chunk.len += new_len;
@@ -817,7 +823,7 @@ impl OutputBuffer {
     fn flush_mmap(&mut self, cover: WriteRange) -> io::Result<()> {
         if let Some(chunk) = self.mmap_chunk.as_mut() {
             let written = if chunk.len < MIN_DIRECT_WRITE {
-                // SAFELY treat as &[u8] and write to buffered writer
+                // SAFETY: `out_ptr`/`len` span coalesced slices of the live input mapping.
                 let slice = unsafe { std::slice::from_raw_parts(chunk.out_ptr, chunk.len) };
                 self.out.write_all(slice)?;
                 slice.len()
@@ -833,6 +839,7 @@ impl OutputBuffer {
                         chunk.out_ptr,
                         chunk.in_fast_copy.as_fd(),
                         // Input file offset
+                        // SAFETY: `base_ptr` and `out_ptr` point into the same input mapping.
                         unsafe { chunk.out_ptr.offset_from(chunk.base_ptr) } as libc::off_t,
                         self.fast_copy.as_fd(),
                         chunk.len,
@@ -846,6 +853,7 @@ impl OutputBuffer {
             };
 
             chunk.len -= written;
+            // SAFETY: `written <= chunk.len`, so the pointer stays within the live chunk.
             unsafe { chunk.out_ptr = chunk.out_ptr.add(written) };
         }
         Ok(())
@@ -923,6 +931,7 @@ fn reliable_write(fd: i32, ptr: *const u8, len: usize) -> std::io::Result<usize>
 
     impl Write for FdWriter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            // SAFETY: `buf` is readable for `buf.len()` bytes; a bad fd only yields EBADF.
             let ret = unsafe { libc::write(self.0, buf.as_ptr().cast(), buf.len()) };
             if ret < 0 {
                 Err(io::Error::last_os_error())
@@ -937,6 +946,7 @@ fn reliable_write(fd: i32, ptr: *const u8, len: usize) -> std::io::Result<usize>
     }
 
     let mut writer = FdWriter(fd);
+    // SAFETY: callers pass a live chunk or slice (unchecked; arguably an `unsafe fn`).
     let buf: &[u8] = unsafe { std::slice::from_raw_parts(ptr, len) };
     writer.write_all(buf)?;
     Ok(len)
@@ -1049,6 +1059,7 @@ fn aligned_copy_file_range(
         // Align the two files on a block boundary.
         let head_len = head_align.min(pending);
         reliable_write(out_fd.as_raw_fd(), in_ptr, head_len)?;
+        // SAFETY: `head_len <= len`, and the caller's `in_ptr..in_ptr + len` is mapped.
         in_ptr = unsafe { in_ptr.add(head_len) };
         in_off += head_len as i64;
         pending -= head_len;
@@ -1061,6 +1072,7 @@ fn aligned_copy_file_range(
 
     // Copy tail if needed.
     if pending > 0 && cover == WriteRange::Complete {
+        // SAFETY: `aligned_len <= pending`, so it stays within the caller's mapped chunk.
         in_ptr = unsafe { in_ptr.add(aligned_len) };
         pending -= reliable_write(out_fd.as_raw_fd(), in_ptr, pending)?;
     }
@@ -1687,6 +1699,7 @@ mod tests {
 
         // Create a pipe
         let mut fds = [0; 2];
+        // SAFETY: `fds` is a writable array of two c_ints, as pipe(2) requires.
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         let read_fd = fds[0];
         let write_fd = fds[1];
@@ -1695,6 +1708,7 @@ mod tests {
         thread::spawn(move || {
             let mut buf = [0u8; 1024];
             loop {
+                // SAFETY: `buf` is writable for `buf.len()` bytes; `read_fd` is the open read end.
                 let n = unsafe { libc::read(read_fd, buf.as_mut_ptr().cast(), buf.len()) };
                 if n <= 0 {
                     break;
@@ -1711,6 +1725,7 @@ mod tests {
 
         assert_eq!(n, big.len());
 
+        // SAFETY: `write_fd` is our pipe's write end and is not used after this.
         unsafe { libc::close(write_fd) };
     }
 
