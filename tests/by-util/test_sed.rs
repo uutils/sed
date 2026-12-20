@@ -4358,6 +4358,65 @@ fn test_posix_reject_flags() {
         .stderr_is("sed: <script argument 1>:1:7: error: unknown option to 's'\n");
 }
 
+/// A file whose last line has no newline is followed by a newline when
+/// another file's output comes next, with or without `-s`, as in GNU sed.
+/// The final file keeps its missing newline.
+#[rstest]
+#[case::default_mode(&[] as &[&str])]
+#[case::separate(&["-s"])]
+fn test_missing_newline_between_input_files(#[case] opts: &[&str]) -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (a, b, c) = (
+        dir.path().join("a"),
+        dir.path().join("b"),
+        dir.path().join("c"),
+    );
+    fs::write(&a, "hello")?;
+    fs::write(&b, "world\n")?;
+    fs::write(&c, "tail")?;
+
+    new_ucmd!()
+        .args(opts)
+        .arg("")
+        .arg(&a)
+        .arg(&b)
+        .succeeds()
+        .stdout_is("hello\nworld\n");
+    new_ucmd!()
+        .args(opts)
+        .arg("")
+        .arg(&a)
+        .arg(&c)
+        .succeeds()
+        .stdout_is("hello\ntail");
+    new_ucmd!()
+        .args(opts)
+        .arg("")
+        .arg(&a)
+        .arg(&b)
+        .arg(&c)
+        .succeeds()
+        .stdout_is("hello\nworld\ntail");
+    Ok(())
+}
+
+/// With `-n`, a file that is not printed adds no newline of its own.
+#[test]
+fn test_missing_newline_between_input_files_with_quiet() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (a, c) = (dir.path().join("a"), dir.path().join("c"));
+    fs::write(&a, "hello")?;
+    fs::write(&c, "tail")?;
+
+    new_ucmd!()
+        .args(&["-n", "$p"])
+        .arg(&a)
+        .arg(&c)
+        .succeeds()
+        .stdout_is("tail");
+    Ok(())
+}
+
 /// `r` first writes a newline that the line lacks, even when the file is
 /// missing, and then copies the file unchanged, as GNU sed does.
 #[test]

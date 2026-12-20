@@ -67,7 +67,8 @@ impl InPlace {
     /// to the context settings.
     fn begin_resolved(&mut self, file_name: &Path) -> UResult<&mut OutputBuffer> {
         if !self.in_place {
-            self.output = OutputBuffer::new(Box::new(stdout()));
+            // Keep writing to the same buffer for every input file: a new one
+            // would drop the newline deferred after a last line that lacks one.
             return Ok(&mut self.output);
         }
 
