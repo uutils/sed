@@ -2883,6 +2883,29 @@ fn write_dev_stdout_with_in_place() -> std::io::Result<()> {
     Ok(())
 }
 
+// GNU sed also writes /dev/stderr itself, so it does not truncate a log file.
+#[rstest]
+#[case::w_command("w /dev/stderr", "old\na\nb")]
+#[case::upper_w_command("W /dev/stderr", "old\na\nb")]
+#[case::subst_w_flag("s/a/X/w /dev/stderr", "old\nX\n")]
+fn write_dev_stderr_keeps_log(#[case] script: &str, #[case] expected: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("log", "old\n");
+    let log = fs::OpenOptions::new()
+        .append(true)
+        .open(scene.fixtures.plus("log"))
+        .unwrap();
+
+    scene
+        .ucmd()
+        .args(&["-n", script])
+        .pipe_in("a\nb")
+        .set_stderr(log)
+        .succeeds();
+
+    assert_eq!(scene.fixtures.read("log"), expected);
+}
+
 #[test]
 fn write_single_file_no_newline() -> std::io::Result<()> {
     let temp = NamedTempFile::new()?;
