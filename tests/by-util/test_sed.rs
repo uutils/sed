@@ -308,6 +308,22 @@ fn command_may_end_before_closing_brace(#[values("{p}", "1{p}", "/a/{p}")] scrip
         .stdout_is("a\na\n");
 }
 
+#[rstest]
+#[case::empty("{};s/a/x/")]
+#[case::comment("/a/{\n# s/a/y/\n}\ns/a/x/")]
+#[case::negated("/b/!{};s/a/x/")]
+#[case::range("1,2{};s/a/x/")]
+#[case::nested("{s/b/y/;{}};s/a/x/")]
+#[case::nested_empty("{{}};s/a/x/")]
+#[case::branch("b1;s/a/y/;:1;{};s/a/x/")]
+fn commands_after_an_empty_block_are_executed(#[case] script: &str) {
+    new_ucmd!()
+        .arg(script)
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is("x\n");
+}
+
 ////////////////////////////////////////////////////////////
 
 // Quantifiers: {m,n}
