@@ -402,6 +402,11 @@ fn parse_character_class(
                 // so the next character is left for the loop to handle.  This is what
                 // makes `[a\]bc]` end at the first `]`, as GNU sed does.
                 result.extend_from_slice(br"\\");
+                // A second \ pairs with the first, so it must not start an escape:
+                // `[\\n]` holds a backslash and an n.
+                if line.current() == '\\' {
+                    line.advance();
+                }
             }
         } else {
             push_class_byte(
