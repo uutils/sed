@@ -981,38 +981,26 @@ fn portable_copy_file_range(
 }
 
 /// Copy efficiently len data from the input to the output file.
-/// Handle partial copies and fall back to write(2) if the
-/// file system or options don't support copy_file_range(2).
+/// Handle partial copies, and use write(2) for whatever copy_file_range(2)
+/// doesn't copy: it can't append, and not all file systems support it.
 /// Return the number of bytes written.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn reliable_copy_file_range(
     in_ptr: *const u8,
     in_fd: BorrowedFd<'_>,
-    mut in_off: libc::off_t,
+    in_off: libc::off_t,
     out_fd: BorrowedFd<'_>,
     len: usize,
 ) -> std::io::Result<usize> {
     let mut pending = len;
+    let mut in_off = in_off as u64;
     while pending > 0 {
-        let mut in_off_u64 = in_off as u64;
-        let result: std::io::Result<usize> =
-            rustix_copy_file_range(in_fd, Some(&mut in_off_u64), out_fd, None, pending)
-                .map_err(std::io::Error::from);
-
-        match result {
-            Ok(0) => break,
-            Ok(ret) => {
-                pending -= ret;
-                in_off = in_off_u64 as libc::off_t;
-            }
-            Err(err) => {
-                return match err.raw_os_error() {
-                    Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP) | Some(libc::EXDEV) => {
-                        // Fallback to write(2).
-                        reliable_write(out_fd.as_raw_fd(), in_ptr, pending)
-                    }
-                    _ => Err(err),
-                };
+        match rustix_copy_file_range(in_fd, Some(&mut in_off), out_fd, None, pending) {
+            Ok(copied) if copied > 0 => pending -= copied,
+            _ => {
+                // SAFETY: `pending <= len`, and the caller's `in_ptr..in_ptr + len` is mapped.
+                let rest = unsafe { in_ptr.add(len - pending) };
+                pending -= reliable_write(out_fd.as_raw_fd(), rest, pending)?;
             }
         }
     }
@@ -1842,6 +1830,30 @@ mod tests {
         let mut buf = Vec::new();
         outfile.read_to_end(&mut buf).unwrap();
         assert_eq!(buf, expected);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn test_reliable_copy_file_range_writes_what_was_not_copied() {
+        let data = b"0123456789abcdef";
+        let mut infile = tempfile().unwrap();
+        let mut outfile = tempfile().unwrap();
+        // The copy ends after the first half.
+        infile.write_all(&data[..8]).unwrap();
+
+        reliable_copy_file_range(
+            data.as_ptr(),
+            infile.as_fd(),
+            0,
+            outfile.as_fd(),
+            data.len(),
+        )
+        .unwrap();
+
+        outfile.rewind().unwrap();
+        let mut buf = Vec::new();
+        outfile.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, data);
     }
 
     ///////////////////////////////

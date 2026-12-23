@@ -214,6 +214,32 @@ fn test_special_file(
         .succeeds();
 }
 
+/// copy_file_range(2) refuses an output opened in append mode.
+#[cfg(unix)]
+#[rstest]
+#[case::whole_input("")]
+#[case::without_first_line("1d")]
+fn test_append_large_file(#[case] script: &str) {
+    let scene = TestScenario::new(util_name!());
+    let lines = "one\ntwo\nthree\n".repeat(500);
+    scene.fixtures.write("in", &lines);
+    scene.fixtures.write("out", "old\n");
+    let output = fs::OpenOptions::new()
+        .append(true)
+        .open(scene.fixtures.plus("out"))
+        .unwrap();
+
+    scene
+        .ucmd()
+        .args(&[script, "in"])
+        .set_stdout(output)
+        .succeeds()
+        .no_stderr();
+
+    let expected = if script == "1d" { &lines[4..] } else { &lines };
+    assert_eq!(scene.fixtures.read("out"), format!("old\n{expected}"));
+}
+
 /// Run sed with `args` and check that its output matches `output/<fixture>`.
 fn check_output(args: &[&str], fixture: &str) {
     new_ucmd!()
