@@ -690,6 +690,24 @@ fn test_bracket_escaped_delimiter_is_two_members() {
         .stdout_is("aXb/c\n");
 }
 
+#[rstest]
+#[case::before_n(r"s/[\\n]/X/g", "a\\nb\n", "aXXb\n")]
+#[case::before_t(r"s/[\\t]/X/g", "a\\tb\n", "aXXb\n")]
+#[case::before_hex(r"s/[\\x3a]/X/g", "a\\x3ab\n", "XXXXXb\n")]
+#[case::two_pairs(r"s/[\\\\n]/X/g", "a\\nb\n", "aXXb\n")]
+#[case::before_newline_escape(r"N;s/[\\\n]/X/g", "a\\nb\nc\n", "aXnbXc\n")]
+fn test_bracket_escaped_backslash_is_one_member(
+    #[case] script: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&["-e", script])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
 // [\[] and [[] both hold a literal [, they do not open a nested class.
 #[rstest]
 fn test_bracket_literal_open_bracket(#[values(r"s/[\[]/X/g", r"s/[[]/X/g")] script: &str) {
