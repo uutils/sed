@@ -717,9 +717,12 @@ fn process_file(
             match command.code {
                 '{' => {
                     // Block begin; start processing the enclosed ones.
+                    // An empty block has none; go on with the command after it.
                     let body = extract_variant!(command, BranchTarget);
-                    current.clone_from(body);
-                    continue;
+                    if body.is_some() {
+                        current.clone_from(body);
+                        continue;
+                    }
                 }
                 '}' => {
                     // Block end: continue with the block's patched next.
