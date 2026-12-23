@@ -14,7 +14,7 @@ use crate::sed::command::{
 };
 use crate::sed::delimited_parser::os_string_from_bytes;
 use crate::sed::error_handling::{ScriptLocation, input_runtime_error, semantic_error};
-use crate::sed::fast_io::{IOChunk, LineReader, OutputBuffer};
+use crate::sed::fast_io::{IOChunk, LineReader, OutputBuffer, OutputError};
 use crate::sed::fast_regex::Regex;
 use crate::sed::in_place::InPlace;
 use crate::sed::named_writer::{self, NamedWriter};
@@ -214,7 +214,7 @@ fn write_chunk(
     output: &mut OutputBuffer,
     context: &ProcessingContext,
     chunk: &IOChunk,
-) -> std::io::Result<()> {
+) -> Result<(), OutputError> {
     output.write_chunk(chunk)?;
 
     if context.unbuffered {
@@ -513,7 +513,10 @@ fn transliterate(
 }
 
 /// Output any data queued for output at the end of the cycle.
-fn flush_appends(output: &mut OutputBuffer, context: &mut ProcessingContext) -> UResult<()> {
+fn flush_appends(
+    output: &mut OutputBuffer,
+    context: &mut ProcessingContext,
+) -> Result<(), OutputError> {
     for elem in &context.append_elements {
         match elem {
             AppendElement::Text(text) => {

@@ -8,7 +8,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-use crate::sed::error_handling::{ScriptLocation, runtime_error};
+use crate::sed::error_handling::{ScriptLocation, location_error, runtime_error};
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
@@ -101,9 +101,10 @@ impl NamedWriter {
                 }
             })
             .map_err(|e| {
-                runtime_error::<()>(
+                location_error::<()>(
                     &self.location,
                     format!("writing to file {}: {e}", self.path.quote()),
+                    4,
                 )
                 .unwrap_err()
             })
@@ -112,9 +113,10 @@ impl NamedWriter {
     /// Flush the writer, returning a descriptive error.
     pub fn flush(&mut self) -> UResult<()> {
         self.writer().flush().map_err(|e| {
-            runtime_error::<()>(
+            location_error::<()>(
                 &self.location,
                 format!("writing to file {}: {}", self.path.quote(), e),
+                4,
             )
             .unwrap_err()
         })

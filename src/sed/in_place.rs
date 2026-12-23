@@ -9,7 +9,11 @@
 // file that was distributed with this source code.
 
 use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::io::stdout;
+#[cfg(unix)]
+use std::os::fd::IntoRawFd;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -20,9 +24,25 @@ use std::os::unix::fs::PermissionsExt;
 use tempfile::NamedTempFile;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UIoError, UResult, USimpleError};
+#[cfg(unix)]
+use uucore::libc;
 
 use crate::sed::command::ProcessingContext;
 use crate::sed::fast_io::OutputBuffer;
+#[cfg(unix)]
+use crate::sed::fast_io::OutputError;
+
+/// Report any write error that the file system, such as NFS, holds back until
+/// the file is closed.
+#[cfg(unix)]
+fn check_close(file: &File) -> Result<(), OutputError> {
+    let fd = file.try_clone()?.into_raw_fd();
+    // SAFETY: `into_raw_fd` gave up the ownership of `fd`.
+    if unsafe { libc::close(fd) } == -1 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
 
 /// Context for in-place editing
 pub struct InPlace {
@@ -122,6 +142,9 @@ impl InPlace {
 
         let orig = self.original_path.take().expect("original_path unset");
         let temp = self.temp_file.take().expect("temp_file unset");
+
+        #[cfg(unix)]
+        check_close(temp.as_file())?;
 
         // Backup original if suffix is provided
         if let Some(ref suffix) = self.in_place_suffix {
