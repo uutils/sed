@@ -12,7 +12,7 @@ use crate::sed::error_handling::{ScriptLocation, io_error};
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Stdout, Write, stdout};
+use std::io::{BufWriter, Stderr, Stdout, Write, stderr, stdout};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -31,6 +31,8 @@ enum Sink {
     /// `/dev/stdout`, which GNU sed treats as its standard output rather than
     /// a file to open (see `is_stdout`).
     Stdout(Stdout),
+    /// `/dev/stderr`, likewise.
+    Stderr(Stderr),
 }
 
 #[derive(Debug)]
@@ -47,6 +49,8 @@ impl NamedWriter {
         let sink = if path == Path::new("/dev/stdout") {
             // Not opened, so a redirected stdout is not truncated.
             Sink::Stdout(stdout())
+        } else if path == Path::new("/dev/stderr") {
+            Sink::Stderr(stderr())
         } else {
             let file = OpenOptions::new()
                 .create(true)
@@ -80,6 +84,7 @@ impl NamedWriter {
         match &mut self.writer {
             Sink::File(file) => file,
             Sink::Stdout(stdout) => stdout,
+            Sink::Stderr(stderr) => stderr,
         }
     }
 
