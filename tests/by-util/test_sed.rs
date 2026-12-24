@@ -3431,6 +3431,37 @@ fn list_embedded_newline() {
         .stdout_is("a\\nb$\n");
 }
 
+// The input stays open here, as in `tail -f log | sed -u ...`.
+#[rstest]
+#[case::line_number("=", "1\n")]
+#[case::list("l", "x$\n")]
+#[case::insert("i\\\nfoo", "foo\n")]
+#[case::append("a\\\nfoo", "foo\n")]
+#[case::change("c\\\nfoo", "foo\n")]
+#[case::file_name("F", "-\n")]
+#[case::first_line("s/x/a\\nb/;P", "a\n")]
+#[case::write_stdout("w /dev/stdout", "x\n")]
+#[case::write_first_line_stdout("s/x/a\\nb/;W /dev/stdout", "a\n")]
+#[case::substitute_write_stdout("s/x/y/w /dev/stdout", "y\n")]
+#[case::before_last_line_check("=;$p", "1\n")]
+#[case::read_before_first_line("0r input/two-lines.txt", "line one\nline two\n")]
+#[cfg_attr(unix, case::execute("e echo foo", "foo\n"))]
+fn test_unbuffered_output_before_end_of_input(#[case] script: &str, #[case] expected: &str) {
+    let mut child = new_ucmd!()
+        .args(&["-un", script])
+        .set_stdin(std::process::Stdio::piped())
+        .run_no_wait();
+    child.write_in("x\n");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while child.stdout_all().len() < expected.len() && std::time::Instant::now() < deadline {
+        child.delay(10);
+    }
+    let output = child.stdout_all();
+    child.kill();
+    assert_eq!(output, expected);
+}
+
 ////////////////////////////////////////////////////////////
 // In-place editing
 #[test]

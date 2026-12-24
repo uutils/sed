@@ -219,6 +219,14 @@ fn write_chunk(
     Ok(())
 }
 
+/// Flush the output, if unbuffered, after writing it without `write_chunk`.
+fn flush_if_unbuffered(output: &mut OutputBuffer, context: &ProcessingContext) -> UResult<()> {
+    if context.unbuffered {
+        output.flush()?;
+    }
+    Ok(())
+}
+
 /// Return a reference to the current or the saved RE if the RE is None.
 /// Update the saved RE to RE.
 fn re_or_saved_re<'a>(
@@ -445,6 +453,7 @@ fn substitute(
                 pattern.as_bytes(),
                 pattern.is_newline_terminated(),
             )?;
+            flush_if_unbuffered(output, context)?;
         }
         context.substitution_made = true;
     }
@@ -520,6 +529,10 @@ fn flush_appends(output: &mut OutputBuffer, context: &mut ProcessingContext) -> 
         }
     }
     context.append_elements.clear();
+
+    if context.unbuffered {
+        output.flush()?;
+    }
     Ok(())
 }
 
@@ -673,6 +686,7 @@ fn process_file(
     context: &mut ProcessingContext,
 ) -> UResult<()> {
     process_address_0(commands.clone(), output)?;
+    flush_if_unbuffered(output, context)?;
 
     // Loop over the input lines as pattern space.
     'lines: while let Some(mut pattern) = reader.get_line()? {
@@ -751,6 +765,7 @@ fn process_file(
                     {
                         let text = extract_variant!(command, Text);
                         output.write_bytes(text.as_ref())?;
+                        flush_if_unbuffered(output, context)?;
                     }
                     break;
                 }
@@ -778,6 +793,7 @@ fn process_file(
                     CommandData::Text(cmd_bytes) => {
                         let shell_out = shell_stdout(cmd_bytes.to_vec(), &command, context)?;
                         output.write_raw(&shell_out)?;
+                        flush_if_unbuffered(output, context)?;
                     }
                     _ => panic!("invalid 'e' command data"),
                 },
@@ -786,6 +802,7 @@ fn process_file(
                     let mut bytes = context.input_name.as_os_str().as_encoded_bytes().to_vec();
                     bytes.push(b'\n');
                     output.write_bytes(&bytes)?;
+                    flush_if_unbuffered(output, context)?;
                 }
                 'g' => {
                     // Replace pattern with the contents of the hold space.
@@ -813,10 +830,12 @@ fn process_file(
                     // Write text to standard output.
                     let text = extract_variant!(command, Text);
                     output.write_bytes(text.as_ref())?;
+                    flush_if_unbuffered(output, context)?;
                 }
                 'l' => {
                     let width = *extract_variant!(command, Number);
                     list(output, &pattern, width, &command.location, context)?;
+                    flush_if_unbuffered(output, context)?;
                 }
                 'n' => {
                     // Print the pattern space and continue with the next
@@ -824,7 +843,9 @@ fn process_file(
                     if !context.quiet {
                         write_chunk(output, context, &pattern)?;
                     }
-                    flush_appends(output, context)?;
+                    if !context.append_elements.is_empty() {
+                        flush_appends(output, context)?;
+                    }
                     context.input_action = Some(InputAction {
                         next_command: command.next.clone(),
                         next_line: NextLine::Replace,
@@ -832,7 +853,9 @@ fn process_file(
                     continue 'lines;
                 }
                 'N' => {
-                    flush_appends(output, context)?;
+                    if !context.append_elements.is_empty() {
+                        flush_appends(output, context)?;
+                    }
                     // Append to pattern `\n` and the next line
                     // Rather than reading input here, which would result
                     // in a double borrow on reader, modify the action
@@ -856,6 +879,7 @@ fn process_file(
                     let line = pattern.as_bytes();
                     if let Some(pos) = memchr(b'\n', line) {
                         output.write_bytes(&line[..=pos])?;
+                        flush_if_unbuffered(output, context)?;
                     } else {
                         write_chunk(output, context, &pattern)?;
                     }
@@ -940,6 +964,7 @@ fn process_file(
                         pattern.as_bytes(),
                         pattern.is_newline_terminated(),
                     )?;
+                    flush_if_unbuffered(output, context)?;
                 }
                 'W' => {
                     // Append only the first line of the pattern space.
@@ -958,6 +983,7 @@ fn process_file(
                         first_line,
                         !found_newline && pattern.is_newline_terminated(),
                     )?;
+                    flush_if_unbuffered(output, context)?;
                 }
                 'x' => {
                     // Exchange the contents of the pattern and hold spaces.
@@ -985,6 +1011,7 @@ fn process_file(
                 '=' => {
                     // Output current line number.
                     output.write_str(format!("{}\n", context.line_number))?;
+                    flush_if_unbuffered(output, context)?;
                 }
                 // The compilation should supply only valid codes.
                 _ => panic!("invalid command code"),
@@ -997,7 +1024,9 @@ fn process_file(
             write_chunk(output, context, &pattern)?;
         }
 
-        flush_appends(output, context)?;
+        if !context.append_elements.is_empty() {
+            flush_appends(output, context)?;
+        }
 
         if context.stop_processing {
             if !context.quit_silently {
