@@ -12,7 +12,7 @@ use crate::sed::error_handling::{ScriptLocation, runtime_error};
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Stdout, Write, stdout};
+use std::io::{self, BufWriter, Stdout, Write, stdout};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -39,6 +39,7 @@ pub struct NamedWriter {
     pub path: PathBuf,
     writer: Sink,
     location: ScriptLocation,
+    pending_newline: bool, // The last line written lacked its newline
 }
 
 impl NamedWriter {
@@ -64,6 +65,7 @@ impl NamedWriter {
             path,
             writer: sink,
             location,
+            pending_newline: false,
         }));
 
         FLUSH_LIST.with(|list| list.borrow_mut().push(Rc::clone(&writer)));
@@ -83,30 +85,39 @@ impl NamedWriter {
         }
     }
 
+    /// Record whether the line about to be written lacks its newline, and
+    /// return whether the previous one did.
+    pub fn defer_newline(&mut self, missing: bool) -> bool {
+        std::mem::replace(&mut self.pending_newline, missing)
+    }
+
     /// Write String to the file, possibly with a newline, returning errors.
     pub fn write_line(&mut self, line: &str, newline: bool) -> UResult<()> {
         self.write_line_bytes(line.as_bytes(), newline)
     }
 
     /// Write bytes to the file, possibly with a newline, returning errors.
+    /// A missing newline is written before any further line.
     pub fn write_line_bytes(&mut self, line: &[u8], newline: bool) -> UResult<()> {
+        let pending = self.defer_newline(!newline);
         let writer = self.writer();
-        writer
-            .write_all(line)
-            .and_then(|()| {
-                if newline {
-                    writer.write_all(b"\n")
-                } else {
-                    Ok(())
-                }
-            })
-            .map_err(|e| {
-                runtime_error::<()>(
-                    &self.location,
-                    format!("writing to file {}: {e}", self.path.quote()),
-                )
-                .unwrap_err()
-            })
+        let mut write = || -> io::Result<()> {
+            if pending {
+                writer.write_all(b"\n")?;
+            }
+            writer.write_all(line)?;
+            if newline {
+                writer.write_all(b"\n")?;
+            }
+            Ok(())
+        };
+        write().map_err(|e| {
+            runtime_error::<()>(
+                &self.location,
+                format!("writing to file {}: {e}", self.path.quote()),
+            )
+            .unwrap_err()
+        })
     }
 
     /// Flush the writer, returning a descriptive error.
@@ -154,5 +165,32 @@ mod tests {
         writer.borrow_mut().flush().unwrap();
 
         assert_eq!(fs::read(path).unwrap(), expected);
+    }
+
+    #[test]
+    fn test_write_line_bytes_reports_deferred_newline_error() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path().to_path_buf();
+        let mut writer = NamedWriter {
+            path: path.clone(),
+            // Unbuffered writes to a read-only handle fail immediately.
+            writer: Sink::File(BufWriter::with_capacity(0, File::open(&path).unwrap())),
+            location: ScriptLocation {
+                input_name: Rc::from("script.sed"),
+                line_number: 3,
+                column_number: 7,
+                ..ScriptLocation::default()
+            },
+            pending_newline: false,
+        };
+
+        writer.write_line_bytes(b"", false).unwrap();
+        // Only the deferred newline has bytes to write.
+        let error = writer.write_line_bytes(b"", false).unwrap_err();
+        assert_eq!(error.code(), 2);
+        let message = error.to_string();
+        assert!(message.starts_with("script.sed:3:7: error: "));
+        assert!(message.contains("writing to file"));
+        assert!(message.contains(path.to_str().unwrap()));
     }
 }

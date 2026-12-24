@@ -199,12 +199,18 @@ fn write_to_file(
     line: &[u8],
     newline: bool,
 ) -> UResult<()> {
-    if in_place || !writer.borrow().is_stdout() {
-        return writer.borrow_mut().write_line_bytes(line, newline);
+    let mut writer = writer.borrow_mut();
+    if in_place || !writer.is_stdout() {
+        return writer.write_line_bytes(line, newline);
     }
-    output.write_raw(line)?;
+    // As in GNU sed, a newline missing here is independent of one missing
+    // from sed's own output.
+    if writer.defer_newline(!newline) {
+        output.write_before_newline(b"\n")?;
+    }
+    output.write_before_newline(line)?;
     if newline {
-        output.write_raw(b"\n")?;
+        output.write_before_newline(b"\n")?;
     }
     Ok(())
 }
@@ -520,7 +526,7 @@ fn flush_appends(output: &mut OutputBuffer, context: &mut ProcessingContext) -> 
                 output.write_raw(text.as_ref())?;
             }
             AppendElement::Path(path) => {
-                output.copy_file(path)?;
+                output.copy_file(path, true)?;
             }
         }
     }
@@ -658,7 +664,7 @@ fn process_address_0(
                     && cmd.addr2.is_none()
                 {
                     let path = extract_variant!(cmd, Path);
-                    output.copy_file(path)?;
+                    output.copy_file(path, false)?;
                 }
 
                 cmd.next.clone()
@@ -939,19 +945,11 @@ fn process_file(
                     // Append only the first line of the pattern space.
                     let writer = extract_variant!(command, NamedWriter);
                     let pattern_bytes = pattern.as_bytes();
-                    let (first_line, found_newline) =
-                        match pattern_bytes.iter().position(|&b| b == b'\n') {
-                            // A slice including the newline
-                            Some(pos) => (&pattern_bytes[..=pos], true),
-                            None => (pattern_bytes, false),
-                        };
-                    write_to_file(
-                        writer,
-                        output,
-                        context.in_place,
-                        first_line,
-                        !found_newline && pattern.is_newline_terminated(),
-                    )?;
+                    let (first_line, newline) = match memchr(b'\n', pattern_bytes) {
+                        Some(pos) => (&pattern_bytes[..pos], true),
+                        None => (pattern_bytes, pattern.is_newline_terminated()),
+                    };
+                    write_to_file(writer, output, context.in_place, first_line, newline)?;
                 }
                 'x' => {
                     // Exchange the contents of the pattern and hold spaces.
