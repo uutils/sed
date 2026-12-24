@@ -168,7 +168,10 @@ fn populate_label_map(
             && cmd.code == ':'
         {
             if context.label_to_command_map.contains_key(&label) {
-                return semantic_error(&cmd.location, format!("duplicate label `{label}'"));
+                return semantic_error(
+                    &cmd.location,
+                    format!("duplicate label `{}'", label_text(&label)),
+                );
             }
             context.label_to_command_map.insert(label, rc_cmd.clone());
         }
@@ -196,6 +199,12 @@ fn populate_range_commands(mut cur: Option<Rc<RefCell<Command>>>, context: &mut 
 
         cur.clone_from(&cmd.next);
     }
+}
+
+/// Return a label as text. It holds one character per byte of the script.
+fn label_text(label: &str) -> String {
+    let bytes: Vec<u8> = label.chars().map(|c| c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Replace branch labels with references to the corresponding commands.
@@ -228,7 +237,7 @@ fn resolve_branch_targets(
                         .ok_or_else(|| {
                             semantic_error::<()>(
                                 &cmd.location,
-                                format!("undefined label `{label}'"),
+                                format!("undefined label `{}'", label_text(&label)),
                             )
                             .unwrap_err()
                         })?;
@@ -1469,17 +1478,15 @@ fn compile_label_command(
     cmd: &mut Command,
     _context: &mut ProcessingContext,
 ) -> UResult<CommandHandling> {
-    /// Return true if `c` is in the POSIX portable filename character set.
-    fn is_portable_filename_char(c: char) -> bool {
-        c.is_ascii_alphanumeric()  // A–Z, a–z, 0–9
-        || matches!(c, '.' | '_' | '-')
-    }
-
     line.advance(); // Skip the command character
     line.eat_spaces(); // Skip any leading whitespace
 
+    // As in GNU sed, the next command may follow the blank after a label.
     let mut label = String::new();
-    while !line.eol() && is_portable_filename_char(line.current()) {
+    while !line.eol()
+        && !line.current().is_ascii_whitespace()
+        && !matches!(line.current(), ';' | '}' | '#')
+    {
         label.push(line.current());
         line.advance();
     }
@@ -1493,8 +1500,6 @@ fn compile_label_command(
         cmd.data = CommandData::Label(Some(label));
     }
 
-    line.eat_spaces(); // Skip any trailing whitespace
-    parse_command_ending(lines, line, cmd)?;
     Ok(CommandHandling::Continue)
 }
 

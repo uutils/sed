@@ -3784,6 +3784,41 @@ fn test_undefined_label() {
 }
 
 #[test]
+fn test_undefined_label_not_ascii() {
+    new_ucmd!()
+        .args(&["-n", "bé"])
+        .fails_with_code(1)
+        .stderr_contains("undefined label `é'");
+}
+
+#[rstest]
+#[case::substitute(r":a s/^\(x*\)a/\1x/; ta", "xxb\n")]
+#[case::block(":a /a/{ s//x/; ba }", "xxb\n")]
+#[case::after_branch("s/a/x/; tx d; :x s/b/y/", "xay\n")]
+#[case::closing_brace("{:a s/a/x/;ta}", "xxb\n")]
+#[case::other_characters("b+/é; d; :+/é", "aab\n")]
+fn test_command_after_label(#[case] script: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .arg(script)
+        .pipe_in("aab\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_labels_with_different_invalid_bytes() {
+    let mut script = NamedTempFile::new().expect("create temporary sed script");
+    script
+        .write_all(b"b\xe9\n:\xe8\ns/a/1/\n:\xe9\ns/b/2/\n")
+        .expect("write temporary sed script");
+    new_ucmd!()
+        .args(&["-f", script.path().to_str().expect("script path")])
+        .pipe_in("ab\n")
+        .succeeds()
+        .stdout_only("a2\n");
+}
+
+#[test]
 fn test_unmatched_brace_points_at_the_open_block() {
     // As in GNU sed, the location is that of the command that opened the
     // block left open.
