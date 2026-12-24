@@ -4616,3 +4616,28 @@ fn test_lone_lead_byte_delimiter() {
         .succeeds()
         .stdout_only("y\n");
 }
+
+#[test]
+fn test_ampersand_as_substitute_delimiter() {
+    // '&' as the delimiter ends the replacement instead of inserting the
+    // match (issue 697).
+    new_ucmd!()
+        .arg("s&a&b&")
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_only("b\n");
+
+    // An escaped '&' is still a literal '&' in the replacement.
+    new_ucmd!()
+        .arg(r"s&a&x\&y&")
+        .pipe_in("ab\n")
+        .succeeds()
+        .stdout_only("x&yb\n");
+
+    // '&' keeps its meaning in the replacement with another delimiter.
+    new_ucmd!()
+        .arg("s/a/[&]/")
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_only("[a]\n");
+}
