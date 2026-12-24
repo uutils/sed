@@ -257,6 +257,25 @@ fn number_fix(bencher: Bencher) {
     });
 }
 
+/// Benchmark joining all lines in the pattern space
+#[divan::bench]
+fn join_lines(bencher: Bencher) {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut data = Vec::new();
+    for i in 0..20_000 {
+        data.extend_from_slice(format!("line {i}\n").as_bytes());
+    }
+    let file_path = create_test_file(&data, temp_dir.path());
+    let file_path_str = file_path.to_str().unwrap();
+
+    bencher.bench(|| {
+        black_box(run_util_function(
+            uumain,
+            &[r":a;N;$!ba;s/\n/,/g", file_path_str],
+        ));
+    });
+}
+
 fn main() {
     divan::main();
 }
