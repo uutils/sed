@@ -1029,6 +1029,18 @@ pub fn compile_replacement(
                     }
                 }
 
+                // Checked before '&': with '&' as the delimiter, an unescaped
+                // '&' ends the replacement instead of inserting the match.
+                c if c == delimiter => {
+                    line.advance(); // skip closing delimiter
+                    if !literal.is_empty() {
+                        parts.push(ReplacementPart::Literal(literal));
+                    }
+                    let mut template = ReplacementTemplate::new(parts);
+                    template.max_group_location = max_group.map(|(_, location)| location);
+                    return Ok(template);
+                }
+
                 '&' => {
                     if !literal.is_empty() {
                         parts.push(ReplacementPart::Literal(std::mem::take(&mut literal)));
@@ -1043,16 +1055,6 @@ pub fn compile_replacement(
                         line,
                         "unescaped newline inside substitute replacement",
                     );
-                }
-
-                c if c == delimiter => {
-                    line.advance(); // skip closing delimiter
-                    if !literal.is_empty() {
-                        parts.push(ReplacementPart::Literal(literal));
-                    }
-                    let mut template = ReplacementTemplate::new(parts);
-                    template.max_group_location = max_group.map(|(_, location)| location);
-                    return Ok(template);
                 }
 
                 _ => {
