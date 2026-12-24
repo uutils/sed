@@ -2288,6 +2288,16 @@ fn test_last_line_address_before_empty_files(
     }
 }
 
+#[test]
+fn test_hold_replaces_longer_line() {
+    let input = "a long line\nshort\n\nlast";
+    new_ucmd!()
+        .arg("h;g")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(input);
+}
+
 /// When `N` finds no next line it prints the pattern space without adding
 /// the newline the last line lacks, as GNU sed does.
 #[rstest]
