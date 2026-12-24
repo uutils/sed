@@ -840,11 +840,14 @@ fn process_file(
                     // Rather than reading input here, which would result
                     // in a double borrow on reader, modify the action
                     // to perform when the next line is read.
+                    // Move the buffer: copying it for every line would make
+                    // joining lines quadratic.
+                    let (contents, has_newline) = pattern.fields_mut()?;
                     context.input_action = Some(InputAction {
                         next_command: command.next.clone(),
                         next_line: NextLine::Append {
-                            contents: pattern.as_bytes().to_vec(),
-                            has_newline: pattern.is_newline_terminated(),
+                            contents: std::mem::take(contents),
+                            has_newline: *has_newline,
                         },
                     });
                     continue 'lines;

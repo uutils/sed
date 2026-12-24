@@ -2302,6 +2302,19 @@ fn test_append_next_at_end_keeps_missing_newline(
         .stdout_is(input);
 }
 
+/// Join a file large enough that the pattern space outgrows every buffer.
+#[rstest]
+#[case::negated_address(r":a;N;$!ba;s/\n/,/g")]
+#[case::block(r":a;$!{N;ba};s/\n/,/g")]
+fn test_append_next_joins_many_lines(#[case] script: &str, #[values("", "\n")] end: &str) {
+    let lines: Vec<String> = (1..=20_000).map(|i| format!("line {i}")).collect();
+    new_ucmd!()
+        .arg(script)
+        .pipe_in(format!("{}{end}", lines.join("\n")))
+        .succeeds()
+        .stdout_only(format!("{}{end}", lines.join(",")));
+}
+
 #[test]
 fn test_append_next_at_end_keeps_missing_newline_in_other_modes() -> std::io::Result<()> {
     new_ucmd!()
