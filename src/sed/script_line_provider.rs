@@ -134,9 +134,11 @@ impl ScriptLineProvider {
             }
             ScriptValue::PathVal(p) => {
                 if p.to_string_lossy() == "-" {
+                    // Unlock stdin if the script before this one was read from it.
+                    self.state = State::NotStarted;
                     self.state = State::Active {
                         index: next_index,
-                        reader: Box::new(BufReader::new(io::stdin())),
+                        reader: Box::new(io::stdin().lock()),
                         input_name: "<stdin>".to_string(),
                         line_number: 0,
                     };
@@ -194,7 +196,7 @@ impl ScriptLineProvider {
                 input_name: input_name.to_string(),
                 line_number,
                 index: 0,
-                reader: Box::new(BufReader::new(io::stdin())),
+                reader: Box::new(io::empty()),
             },
         }
     }

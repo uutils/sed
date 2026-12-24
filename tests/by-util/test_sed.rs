@@ -4616,3 +4616,14 @@ fn test_lone_lead_byte_delimiter() {
         .succeeds()
         .stdout_only("y\n");
 }
+
+#[test]
+fn test_script_from_stdin_twice() {
+    // The second -f - must not wait for the lock of the first one.
+    new_ucmd!()
+        .args(&["-n", "-f", "-", "-f", "-", "input/two-lines.txt"])
+        .timeout(std::time::Duration::from_secs(20))
+        .pipe_in("=\n")
+        .succeeds()
+        .stdout_is("1\n2\n");
+}
