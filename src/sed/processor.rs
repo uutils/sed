@@ -800,7 +800,7 @@ fn process_file(
                 }
                 'h' => {
                     // Replace hold with the contents of the pattern space.
-                    context.hold.content = pattern.as_bytes().to_vec();
+                    pattern.as_bytes().clone_into(&mut context.hold.content);
                     context.hold.has_newline = pattern.is_newline_terminated();
                 }
                 'H' => {
