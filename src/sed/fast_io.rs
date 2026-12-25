@@ -585,9 +585,9 @@ struct MmapOutput {
 /// Abstraction for outputting data, potentially from the mmapped file
 /// Outputs from mmapped data are coalesced and written via the Linux
 /// copy_file_range(2) system call without any copying, if possible
-/// and worthwhile.  As a fallback write(2) is used, which requires
-/// the OS to copy data from the mmapped region to the output file
-/// page cache.
+/// and worthwhile.  For stdout and as a fallback write(2) is used,
+/// which requires the OS to copy data from the mmapped region to the
+/// output file page cache.
 /// All other output is buffered and writen via BufWriter.
 pub struct OutputBuffer {
     out: BufWriter<Box<dyn OutputWrite + 'static>>, // Where to write
@@ -834,7 +834,13 @@ impl OutputBuffer {
                 {
                     self.low_level_flushes += 1;
                 }
-                if chunk.in_fast_copy.is_regular && self.fast_copy.is_regular {
+                // Other programs may share stdout (`{ sed 1d f & cmd; } >log`).
+                // Unlike write(2), copy_file_range(2) doesn't lock the file
+                // position, so output would get lost.
+                if chunk.in_fast_copy.is_regular
+                    && self.fast_copy.is_regular
+                    && self.fast_copy.fd != libc::STDOUT_FILENO
+                {
                     portable_copy_file_range(
                         chunk.out_ptr,
                         chunk.in_fast_copy.as_fd(),
