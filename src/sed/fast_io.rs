@@ -670,6 +670,13 @@ impl OutputBuffer {
         )))
     }
 
+    /// An empty unterminated line still separates the surrounding output.
+    fn write_empty_unterminated_line(&mut self) -> io::Result<()> {
+        self.flush_pending_newline()?;
+        self.pending_newline = true;
+        Ok(())
+    }
+
     /// Schedule the specified bytes for eventual output.
     pub fn write_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
         let (content, has_newline) = if bytes.ends_with(b"\n") {
@@ -740,7 +747,7 @@ impl OutputBuffer {
     /// Schedule the specified output chunk for eventual output
     pub fn write_chunk(&mut self, new_chunk: &IOChunk) -> io::Result<()> {
         if new_chunk.is_empty() && !new_chunk.is_newline_terminated() {
-            return Ok(());
+            return self.write_empty_unterminated_line();
         }
 
         if self.pending_newline {
@@ -881,7 +888,7 @@ impl OutputBuffer {
     /// Schedule the specified output chunk for eventual output
     pub fn write_chunk(&mut self, chunk: &IOChunk) -> io::Result<()> {
         if chunk.is_empty() && !chunk.is_newline_terminated() {
-            return Ok(());
+            return self.write_empty_unterminated_line();
         }
 
         if self.pending_newline {
@@ -1972,17 +1979,18 @@ mod tests {
         assert_eq!(out, expected);
     }
 
-    // pending_newline is injected between two no-newline chunks
-    #[test]
-    fn pending_newline_injected_between_chunks() {
+    #[rstest]
+    #[case::text("first", "first\nsecond\n")]
+    #[case::empty("", "\nsecond\n")]
+    fn pending_newline_injected_between_chunks(#[case] first: &str, #[case] expected: &str) {
         let (mut buf, mut file) = new_for_test();
-        buf.write_chunk(&make_owned_chunk("first", false)).unwrap();
+        buf.write_chunk(&make_owned_chunk(first, false)).unwrap();
         buf.write_chunk(&make_owned_chunk("second", true)).unwrap();
         buf.out.flush().unwrap();
         file.seek(SeekFrom::Start(0)).unwrap();
         let mut out = String::new();
         file.read_to_string(&mut out).unwrap();
-        assert_eq!(out, "first\nsecond\n");
+        assert_eq!(out, expected);
     }
 
     // flush_pending_newline emits the deferred newline
