@@ -61,6 +61,17 @@ fn test_debug() {
 }
 
 #[test]
+fn test_output_flushed_on_runtime_error() {
+    let mut input = NamedTempFile::new().unwrap();
+    input.write_all(b"one\ntwo\nthree\n").unwrap();
+
+    new_ucmd!()
+        .args(&["3s//X/", input.path().to_str().unwrap()])
+        .fails()
+        .stdout_is("one\ntwo\n");
+}
+
+#[test]
 fn test_silent_alias() {
     new_ucmd!().args(&["--silent", ""]).succeeds();
 }
