@@ -89,7 +89,7 @@ fn parse_numeric_escape(
 /// - XOR the ASCII value with 0x40 (inverts bit 6)
 ///
 /// Return `None` if the result is not a valid Unicode scalar.
-fn create_control_char(x: char) -> Option<char> {
+pub fn create_control_char(x: char) -> Option<char> {
     if !x.is_ascii() {
         return None;
     }
