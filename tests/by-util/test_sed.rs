@@ -757,6 +757,55 @@ fn test_bracket_with_colons_is_a_set(
         .stdout_is(expected);
 }
 
+#[rstest]
+#[case::unknown_name("s/[[:foo:]]/X/")]
+#[case::rust_only_word("s/[[:word:]]/X/")]
+#[case::rust_only_ascii("s/[[:ascii:]]/X/")]
+#[case::uppercase_name("s/[[:ALPHA:]]/X/")]
+#[case::range_as_name("s/[[:a-z:]]/X/")]
+#[case::colon_as_name("s/[[::]]/X/")]
+#[case::space_in_name("s/[[:al pha:]]/X/")]
+#[case::negated("s/[^[:word:]]/X/")]
+#[case::after_a_member("s/[a[:foo:]]/X/")]
+#[case::address("/[[:foo:]]/d")]
+fn test_invalid_character_class_name_is_rejected(#[case] script: &str) {
+    new_ucmd!()
+        .args(&["-e", script])
+        .fails()
+        .code_is(1)
+        .stderr_contains("Invalid character class name");
+}
+
+#[rstest]
+#[case::known_name("s/[[:alpha:]]/X/", "a1B_\n", "X1B_\n")]
+#[case::several_classes("s/[[:digit:][:upper:]]/X/g", "a1B_\n", "aXX_\n")]
+#[case::negated("s/[^[:digit:]]/X/g", "a1\n", "X1\n")]
+#[case::blank("s/[[:blank:]]/X/", "a b\n", "aXb\n")]
+fn test_posix_character_class_name_is_accepted(
+    #[case] script: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&["-e", script])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[test]
+fn test_every_posix_character_class_name_is_accepted() {
+    for name in [
+        "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
+        "upper", "xdigit",
+    ] {
+        new_ucmd!()
+            .args(&["-e", &format!("s/[[:{name}:]]/X/")])
+            .pipe_in("a\n")
+            .succeeds();
+    }
+}
+
 #[test]
 fn test_bracket_backslash_b_is_not_backspace() {
     // sed has no \b character escape, so [\b] holds a backslash and a b.
