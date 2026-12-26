@@ -375,6 +375,7 @@ fn build_context(matches: &ArgMatches) -> UResult<ProcessingContext> {
 
         // Environment
         character_mode: character_mode_for_locale(&locale)?,
+        posixly_correct: env::var_os("POSIXLY_CORRECT").is_some(),
 
         // Other context
         input_name: PathBuf::from("-"),
