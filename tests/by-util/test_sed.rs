@@ -3456,6 +3456,15 @@ fn script_file_named_like_in_place_option() -> std::io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn follow_symlinks_with_stdin() {
+    new_ucmd!()
+        .args(&["--follow-symlinks", "s/a/d/"])
+        .pipe_in("abc\n")
+        .succeeds()
+        .stdout_is("dbc\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn in_place_edit_follow_symlink_edits_target() -> Result<(), Box<dyn std::error::Error>> {
