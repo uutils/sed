@@ -1381,6 +1381,8 @@ fn test_posix_rejects_gnu_commands_and_addresses() {
         ("Q7", "invalid command code `Q'"),
         ("q5", "extra characters after command"),
         ("$q 5", "extra characters after command"),
+        ("l5", "extra characters after command"),
+        ("$l 5", "extra characters after command"),
         ("/A/Ip", "invalid command code `I'"),
         ("/a/Mp", "invalid command code `M'"),
         ("1,/A/Ip", "invalid command code `I'"),
@@ -1409,6 +1411,11 @@ fn test_posix_rejects_gnu_commands_and_addresses() {
         .pipe_in("a\nb\n")
         .succeeds()
         .stdout_is("a\n");
+    new_ucmd!()
+        .args(&["--posix", "-n", "l"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is("a$\n");
 }
 
 #[test]
