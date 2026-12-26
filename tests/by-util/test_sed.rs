@@ -3406,6 +3406,29 @@ fn in_place_edit_read_only_file() -> std::io::Result<()> {
     Ok(())
 }
 
+/// A failed write leaves the original as it was, and no temporary file.
+#[cfg(unix)]
+#[test]
+fn in_place_edit_write_failure() {
+    let scene = TestScenario::new(util_name!());
+    let original = "0123456\n".repeat(2048);
+    scene.fixtures.mkdir("dir");
+    scene.fixtures.write("dir/file", &original);
+
+    scene
+        .cmd("sh")
+        .args(&["-c", "trap '' XFSZ; ulimit -f 4; exec \"$@\"", "sh"])
+        .arg(&scene.bin_path)
+        .args(&["-i", "s/x/y/", "dir/file"])
+        // The size limit would also cut off a coverage profile.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .fails()
+        .stderr_contains("File too large");
+
+    assert_eq!(scene.fixtures.read("dir/file"), original);
+    assert_eq!(fs::read_dir(scene.fixtures.plus("dir")).unwrap().count(), 1);
+}
+
 // `sed -i SCRIPT FILE`: the argument after `-i` is the script, not a suffix.
 #[test]
 fn in_place_edit_script_after_bare_i() -> std::io::Result<()> {

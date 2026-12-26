@@ -1013,7 +1013,10 @@ fn reliable_copy_file_range(
             }
             Err(err) => {
                 return match err.raw_os_error() {
-                    Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP) | Some(libc::EXDEV) => {
+                    // EPERM comes from seccomp filters.
+                    Some(
+                        libc::ENOSYS | libc::EOPNOTSUPP | libc::EXDEV | libc::EPERM | libc::EINVAL,
+                    ) if pending == len => {
                         // Fallback to write(2).
                         reliable_write(out_fd.as_raw_fd(), in_ptr, pending)
                     }
@@ -1073,7 +1076,7 @@ fn aligned_copy_file_range(
 
     // Copy aligned blocks.
     let aligned_len = pending - (pending % block_size);
-    let _ = reliable_copy_file_range(in_ptr, in_fd, in_off, out_fd, aligned_len);
+    reliable_copy_file_range(in_ptr, in_fd, in_off, out_fd, aligned_len)?;
     pending -= aligned_len;
 
     // Copy tail if needed.
@@ -1848,6 +1851,24 @@ mod tests {
         let mut buf = Vec::new();
         outfile.read_to_end(&mut buf).unwrap();
         assert_eq!(buf, expected);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn test_reliable_copy_file_range_falls_back_to_write() {
+        let mut file = tempfile().unwrap();
+        file.write_all(b"old contents").unwrap();
+        file.rewind().unwrap();
+
+        // The kernel refuses overlapping ranges of one file with EINVAL.
+        let data = b"new contents";
+        let fd = file.as_fd();
+        reliable_copy_file_range(data.as_ptr(), fd, 0, fd, data.len()).unwrap();
+
+        file.rewind().unwrap();
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, data);
     }
 
     ///////////////////////////////
