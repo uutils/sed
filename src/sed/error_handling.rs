@@ -210,7 +210,11 @@ pub fn bracket_syntax_error<T>(
 
 /// Fail with msg as a compilation error at the command's location.
 /// The error's exit code is as specified.
-fn location_error<T>(location: &ScriptLocation, msg: impl ToString, exit_code: i32) -> UResult<T> {
+pub fn location_error<T>(
+    location: &ScriptLocation,
+    msg: impl ToString,
+    exit_code: i32,
+) -> UResult<T> {
     Err(USimpleError::new(
         exit_code,
         script_error(

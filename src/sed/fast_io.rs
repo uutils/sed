@@ -42,7 +42,7 @@ use std::str;
 use std::path::PathBuf;
 use uucore::error::UError;
 
-use uucore::error::USimpleError;
+use uucore::error::{USimpleError, strip_errno};
 
 #[cfg(unix)]
 use uucore::libc;
@@ -582,6 +582,36 @@ struct MmapOutput {
     len: usize,             // Output data chunk size
 }
 
+/// A failure to write the output, for which the exit code is 4, as in GNU sed.
+#[derive(Debug)]
+pub struct OutputError(io::Error);
+
+impl std::fmt::Display for OutputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&strip_errno(&self.0))
+    }
+}
+
+impl std::error::Error for OutputError {}
+
+impl UError for OutputError {
+    fn code(&self) -> i32 {
+        4
+    }
+}
+
+impl From<io::Error> for OutputError {
+    fn from(error: io::Error) -> Self {
+        Self(error)
+    }
+}
+
+impl From<OutputError> for io::Error {
+    fn from(error: OutputError) -> Self {
+        error.0
+    }
+}
+
 /// Abstraction for outputting data, potentially from the mmapped file
 /// Outputs from mmapped data are coalesced and written via the Linux
 /// copy_file_range(2) system call without any copying, if possible
@@ -658,7 +688,7 @@ impl OutputBuffer {
     }
 
     /// Schedule the specified String or &str for eventual output
-    pub fn write_str<S: Into<String>>(&mut self, s: S) -> io::Result<()> {
+    pub fn write_str<S: Into<String>>(&mut self, s: S) -> Result<(), OutputError> {
         let mut s = s.into();
         let has_newline = s.ends_with('\n');
         if has_newline {
@@ -671,7 +701,7 @@ impl OutputBuffer {
     }
 
     /// Schedule the specified bytes for eventual output.
-    pub fn write_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), OutputError> {
         let (content, has_newline) = if bytes.ends_with(b"\n") {
             (&bytes[..bytes.len() - 1], true)
         } else {
@@ -682,7 +712,7 @@ impl OutputBuffer {
 
     /// Schedule the specified line for eventual output, followed by a
     /// newline if `has_newline` is set
-    pub fn write_line(&mut self, content: &[u8], has_newline: bool) -> io::Result<()> {
+    pub fn write_line(&mut self, content: &[u8], has_newline: bool) -> Result<(), OutputError> {
         self.write_chunk(&IOChunk::from_content(IOChunkContent::new_owned(
             content.to_vec(),
             has_newline,
@@ -691,15 +721,16 @@ impl OutputBuffer {
 
     /// Schedule the specified text for output unchanged, after any
     /// deferred newline.
-    pub fn write_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub fn write_raw(&mut self, bytes: &[u8]) -> Result<(), OutputError> {
         self.flush_pending_newline()?;
         #[cfg(unix)]
         self.flush_mmap(WriteRange::Complete)?;
-        self.out.write_all(bytes)
+        self.out.write_all(bytes)?;
+        Ok(())
     }
 
     /// Copy the specified file to the output, after any deferred newline.
-    pub fn copy_file(&mut self, path: &PathBuf) -> io::Result<()> {
+    pub fn copy_file(&mut self, path: &PathBuf) -> Result<(), OutputError> {
         // As in GNU sed, write the deferred newline even when the file is
         // empty or cannot be read.
         self.write_raw(b"")?;
@@ -723,7 +754,7 @@ impl Write for OutputBuffer {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.flush()
+        Ok(self.flush()?)
     }
 }
 
@@ -738,7 +769,7 @@ enum WriteRange {
 #[cfg(unix)]
 impl OutputBuffer {
     /// Schedule the specified output chunk for eventual output
-    pub fn write_chunk(&mut self, new_chunk: &IOChunk) -> io::Result<()> {
+    pub fn write_chunk(&mut self, new_chunk: &IOChunk) -> Result<(), OutputError> {
         if new_chunk.is_empty() && !new_chunk.is_newline_terminated() {
             return Ok(());
         }
@@ -860,7 +891,7 @@ impl OutputBuffer {
     }
 
     /// Write a deferred newline if the last output didn't end with one.
-    pub fn flush_pending_newline(&mut self) -> io::Result<()> {
+    pub fn flush_pending_newline(&mut self) -> Result<(), OutputError> {
         if self.pending_newline {
             self.flush_mmap(WriteRange::Complete)?;
             self.out.write_all(b"\n")?;
@@ -870,16 +901,17 @@ impl OutputBuffer {
     }
 
     /// Flush everything: pending mmap and buffered data.
-    pub fn flush(&mut self) -> io::Result<()> {
+    pub fn flush(&mut self) -> Result<(), OutputError> {
         self.flush_mmap(WriteRange::Complete)?; // flush mmap if any
-        self.out.flush() // then flush buffered data
+        self.out.flush()?; // then flush buffered data
+        Ok(())
     }
 }
 
 #[cfg(not(unix))]
 impl OutputBuffer {
     /// Schedule the specified output chunk for eventual output
-    pub fn write_chunk(&mut self, chunk: &IOChunk) -> io::Result<()> {
+    pub fn write_chunk(&mut self, chunk: &IOChunk) -> Result<(), OutputError> {
         if chunk.is_empty() && !chunk.is_newline_terminated() {
             return Ok(());
         }
@@ -906,7 +938,7 @@ impl OutputBuffer {
     }
 
     /// Write a deferred newline if the last output didn't end with one.
-    pub fn flush_pending_newline(&mut self) -> io::Result<()> {
+    pub fn flush_pending_newline(&mut self) -> Result<(), OutputError> {
         if self.pending_newline {
             self.out.write_all(b"\n")?;
             self.pending_newline = false;
@@ -915,8 +947,9 @@ impl OutputBuffer {
     }
 
     /// Flush everything: pending mmap and buffered data.
-    pub fn flush(&mut self) -> io::Result<()> {
-        self.out.flush() // then flush buffered data
+    pub fn flush(&mut self) -> Result<(), OutputError> {
+        self.out.flush()?; // then flush buffered data
+        Ok(())
     }
 }
 
@@ -981,38 +1014,26 @@ fn portable_copy_file_range(
 }
 
 /// Copy efficiently len data from the input to the output file.
-/// Handle partial copies and fall back to write(2) if the
-/// file system or options don't support copy_file_range(2).
+/// Handle partial copies, and use write(2) for whatever copy_file_range(2)
+/// doesn't copy: it can't append, and not all file systems support it.
 /// Return the number of bytes written.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn reliable_copy_file_range(
     in_ptr: *const u8,
     in_fd: BorrowedFd<'_>,
-    mut in_off: libc::off_t,
+    in_off: libc::off_t,
     out_fd: BorrowedFd<'_>,
     len: usize,
 ) -> std::io::Result<usize> {
     let mut pending = len;
+    let mut in_off = in_off as u64;
     while pending > 0 {
-        let mut in_off_u64 = in_off as u64;
-        let result: std::io::Result<usize> =
-            rustix_copy_file_range(in_fd, Some(&mut in_off_u64), out_fd, None, pending)
-                .map_err(std::io::Error::from);
-
-        match result {
-            Ok(0) => break,
-            Ok(ret) => {
-                pending -= ret;
-                in_off = in_off_u64 as libc::off_t;
-            }
-            Err(err) => {
-                return match err.raw_os_error() {
-                    Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP) | Some(libc::EXDEV) => {
-                        // Fallback to write(2).
-                        reliable_write(out_fd.as_raw_fd(), in_ptr, pending)
-                    }
-                    _ => Err(err),
-                };
+        match rustix_copy_file_range(in_fd, Some(&mut in_off), out_fd, None, pending) {
+            Ok(copied) if copied > 0 => pending -= copied,
+            _ => {
+                // SAFETY: `pending <= len`, and the caller's `in_ptr..in_ptr + len` is mapped.
+                let rest = unsafe { in_ptr.add(len - pending) };
+                pending -= reliable_write(out_fd.as_raw_fd(), rest, pending)?;
             }
         }
     }
@@ -1067,7 +1088,7 @@ fn aligned_copy_file_range(
 
     // Copy aligned blocks.
     let aligned_len = pending - (pending % block_size);
-    let _ = reliable_copy_file_range(in_ptr, in_fd, in_off, out_fd, aligned_len);
+    reliable_copy_file_range(in_ptr, in_fd, in_off, out_fd, aligned_len)?;
     pending -= aligned_len;
 
     // Copy tail if needed.
@@ -1842,6 +1863,30 @@ mod tests {
         let mut buf = Vec::new();
         outfile.read_to_end(&mut buf).unwrap();
         assert_eq!(buf, expected);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn test_reliable_copy_file_range_writes_what_was_not_copied() {
+        let data = b"0123456789abcdef";
+        let mut infile = tempfile().unwrap();
+        let mut outfile = tempfile().unwrap();
+        // The copy ends after the first half.
+        infile.write_all(&data[..8]).unwrap();
+
+        reliable_copy_file_range(
+            data.as_ptr(),
+            infile.as_fd(),
+            0,
+            outfile.as_fd(),
+            data.len(),
+        )
+        .unwrap();
+
+        outfile.rewind().unwrap();
+        let mut buf = Vec::new();
+        outfile.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, data);
     }
 
     ///////////////////////////////

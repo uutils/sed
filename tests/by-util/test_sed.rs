@@ -222,6 +222,58 @@ fn test_special_file(
         .succeeds();
 }
 
+/// copy_file_range(2) refuses an output opened in append mode.
+#[cfg(unix)]
+#[rstest]
+#[case::whole_input("")]
+#[case::without_first_line("1d")]
+fn test_append_large_file(#[case] script: &str) {
+    let scene = TestScenario::new(util_name!());
+    let lines = "one\ntwo\nthree\n".repeat(500);
+    scene.fixtures.write("in", &lines);
+    scene.fixtures.write("out", "old\n");
+    let output = fs::OpenOptions::new()
+        .append(true)
+        .open(scene.fixtures.plus("out"))
+        .unwrap();
+
+    scene
+        .ucmd()
+        .args(&[script, "in"])
+        .set_stdout(output)
+        .succeeds()
+        .no_stderr();
+
+    let expected = if script == "1d" { &lines[4..] } else { &lines };
+    assert_eq!(scene.fixtures.read("out"), format!("old\n{expected}"));
+}
+
+/// A failure to copy whole blocks (`""`) or unaligned data (`1d`) is reported.
+#[cfg(unix)]
+#[rstest]
+fn test_output_write_failure(#[values("", "1d")] script: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("in", &"0123456\n".repeat(1024));
+    scene.fixtures.touch("out");
+    let read_only = fs::File::open(scene.fixtures.plus("out")).unwrap();
+
+    scene
+        .ucmd()
+        .args(&[script, "in"])
+        .set_stdout(read_only)
+        .fails_with_code(4)
+        .stderr_is("sed: Bad file descriptor\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_w_file_write_failure() {
+    new_ucmd!()
+        .args(&["-n", "w /dev/full", "input/two-lines.txt"])
+        .fails_with_code(4)
+        .stderr_contains("No space left on device");
+}
+
 /// Run sed with `args` and check that its output matches `output/<fixture>`.
 fn check_output(args: &[&str], fixture: &str) {
     new_ucmd!()
@@ -3348,6 +3400,32 @@ fn in_place_edit_read_only_file() -> std::io::Result<()> {
     assert_eq!(mode, 0o444);
     assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
     Ok(())
+}
+
+/// A failed write leaves the original as it was, and no temporary file.
+#[cfg(unix)]
+#[rstest]
+fn in_place_edit_write_failure(
+    #[values("s/x/y/", "s/0/x/", "1d")] script: &str,
+    #[values("-i", "-i.bak")] option: &str,
+) {
+    let scene = TestScenario::new(util_name!());
+    let original = "0123456\n".repeat(2048);
+    scene.fixtures.mkdir("dir");
+    scene.fixtures.write("dir/file", &original);
+
+    scene
+        .cmd("sh")
+        .args(&["-c", "trap '' XFSZ; ulimit -f 4; exec \"$@\"", "sh"])
+        .arg(&scene.bin_path)
+        .args(&[option, script, "dir/file"])
+        // The size limit would also cut off a coverage profile.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .fails_with_code(4)
+        .stderr_contains("File too large");
+
+    assert_eq!(scene.fixtures.read("dir/file"), original);
+    assert_eq!(fs::read_dir(scene.fixtures.plus("dir")).unwrap().count(), 1);
 }
 
 // `sed -i SCRIPT FILE`: the argument after `-i` is the script, not a suffix.
