@@ -3421,6 +3421,21 @@ fn script_file_named_like_in_place_option() -> std::io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn in_place_edits_file_named_dash() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("-"), "abc\n")?;
+
+    new_ucmd!()
+        .current_dir(dir.path())
+        .args(&["-i", "s/b/X/", "-"])
+        .pipe_in("stdin\n")
+        .succeeds();
+
+    assert_eq!(std::fs::read_to_string(dir.path().join("-"))?, "aXc\n");
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn in_place_edit_follow_symlink_edits_target() -> Result<(), Box<dyn std::error::Error>> {
