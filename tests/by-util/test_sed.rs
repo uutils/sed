@@ -3482,6 +3482,117 @@ fn in_place_edit_symlink_replaced_when_not_following() -> Result<(), Box<dyn std
 
 #[cfg(unix)]
 #[test]
+fn follow_symlinks_f_prints_resolved_target() -> Result<(), Box<dyn std::error::Error>> {
+    let temp_dir = assert_fs::TempDir::new()?;
+    let target = temp_dir.child("target.txt");
+    let link1 = temp_dir.child("link1.txt");
+    let link2 = temp_dir.child("link2.txt");
+    let sub = temp_dir.child("sub");
+    let rel = sub.child("rel.txt");
+    let abs = temp_dir.child("abs.txt");
+
+    target.write_str("a\n")?;
+    sub.create_dir_all()?;
+    std::os::unix::fs::symlink("target.txt", link1.path())?;
+    std::os::unix::fs::symlink("link1.txt", link2.path())?;
+    std::os::unix::fs::symlink("../target.txt", rel.path())?;
+    std::os::unix::fs::symlink(target.path(), abs.path())?;
+
+    let dir = temp_dir.path();
+    // Without --follow-symlinks, F prints the name as given.
+    new_ucmd!()
+        .current_dir(dir)
+        .args(&["-n", "F", "link1.txt"])
+        .succeeds()
+        .stdout_is("link1.txt\n");
+    // A single link is replaced by its target.
+    new_ucmd!()
+        .current_dir(dir)
+        .args(&["--follow-symlinks", "-n", "F", "link1.txt"])
+        .succeeds()
+        .stdout_is("target.txt\n");
+    // A chain of links is resolved to the final target.
+    new_ucmd!()
+        .current_dir(dir)
+        .args(&["--follow-symlinks", "-n", "F", "link2.txt"])
+        .succeeds()
+        .stdout_is("target.txt\n");
+    // Each input file is resolved independently.
+    new_ucmd!()
+        .current_dir(dir)
+        .args(&["--follow-symlinks", "-n", "F", "link1.txt", "link2.txt"])
+        .succeeds()
+        .stdout_is("target.txt\ntarget.txt\n");
+    // A relative target keeps the directory prefix as written.
+    new_ucmd!()
+        .current_dir(dir)
+        .args(&["--follow-symlinks", "-n", "F", "sub/rel.txt"])
+        .succeeds()
+        .stdout_is("sub/../target.txt\n");
+    // Absolute target.
+    new_ucmd!()
+        .current_dir(dir)
+        .args(&["--follow-symlinks", "-n", "F", "abs.txt"])
+        .succeeds()
+        .stdout_is(format!("{}\n", target.path().display()));
+
+    Ok(())
+}
+
+#[test]
+fn follow_symlinks_missing_file_reports_readlink_error() -> Result<(), Box<dyn std::error::Error>> {
+    let temp_dir = assert_fs::TempDir::new()?;
+    let dir = temp_dir.path();
+
+    // The missing file is reported by readlink, with GNU sed's exit code 4.
+    new_ucmd!()
+        .current_dir(dir)
+        .args(&["--follow-symlinks", "-n", "F", "missing.txt"])
+        .fails()
+        .code_is(4)
+        .stderr_contains("couldn't readlink missing.txt:");
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn follow_symlinks_dangling_link_reports_resolved_target() -> Result<(), Box<dyn std::error::Error>>
+{
+    let temp_dir = assert_fs::TempDir::new()?;
+    let dir = temp_dir.path();
+
+    // A dangling link reports the resolved target it could not read.
+    std::os::unix::fs::symlink("gone.txt", dir.join("broken.txt"))?;
+    new_ucmd!()
+        .current_dir(dir)
+        .args(&["--follow-symlinks", "-n", "F", "broken.txt"])
+        .fails()
+        .code_is(4)
+        .stderr_contains("couldn't readlink gone.txt:");
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn follow_symlinks_too_many_levels_fails() -> Result<(), Box<dyn std::error::Error>> {
+    let temp_dir = assert_fs::TempDir::new()?;
+    let dir = temp_dir.path();
+    std::os::unix::fs::symlink("loop.txt", dir.join("loop.txt"))?;
+
+    new_ucmd!()
+        .current_dir(dir)
+        .args(&["--follow-symlinks", "-n", "F", "loop.txt"])
+        .fails()
+        .code_is(4)
+        .stderr_contains("couldn't follow symlink loop.txt: Too many levels of symbolic links");
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn in_place_edit_follow_symlink_with_backup() -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = assert_fs::TempDir::new()?;
     let target = temp_dir.child("target.txt");
