@@ -13,8 +13,8 @@ use crate::sed::command::{
     RegexMode, ReplacementPart, ReplacementTemplate, Substitution, Transliteration,
 };
 use crate::sed::delimited_parser::{
-    os_string_from_bytes, parse_char_escape, parse_regex_for_mode, parse_transliteration_for_mode,
-    push_script_char,
+    CharEscape, os_string_from_bytes, parse_char_escape, parse_char_escape_value,
+    parse_regex_for_mode, parse_transliteration_for_mode, push_script_char,
 };
 use crate::sed::error_handling::{ScriptLocation, compilation_error, semantic_error};
 use crate::sed::fast_regex::Regex;
@@ -1018,14 +1018,16 @@ pub fn compile_replacement(
                         }
 
                         // other escape sequences
-                        _ => {
-                            if let Some(decoded) = parse_char_escape(lines, line)? {
+                        _ => match parse_char_escape_value(lines, line)? {
+                            Some(CharEscape::Byte(byte)) => literal.push(byte),
+                            Some(CharEscape::Char(decoded)) => {
                                 push_script_char(&mut literal, decoded, character_mode);
-                            } else {
+                            }
+                            None => {
                                 literal.push(line.current_byte());
                                 line.advance();
                             }
-                        }
+                        },
                     }
                 }
 
@@ -2588,7 +2590,11 @@ mod tests {
     #[case::ampersand(b"/Simon \\& Garfunkel/", CharacterMode::Utf8, b"Simon & Garfunkel")]
     #[case::escape_sequences(b"/line\\nnewline\\tend/", CharacterMode::Utf8, b"line\nnewline\tend")]
     #[case::escape_byte_mode(b"/\\xE9/", CharacterMode::Byte, b"\xE9")]
-    #[case::escape_utf8_mode(b"/\\xE9/", CharacterMode::Utf8, "é".as_bytes())]
+    // Numeric byte escapes stay raw bytes in UTF-8 mode, as GNU sed writes them.
+    #[case::escape_utf8_mode(b"/\\xE9/", CharacterMode::Utf8, b"\xE9")]
+    #[case::decimal_byte_escape_utf8_mode(b"/\\d255/", CharacterMode::Utf8, b"\xFF")]
+    #[case::octal_byte_escape_utf8_mode(b"/\\o377/", CharacterMode::Utf8, b"\xFF")]
+    #[case::decimal_byte_escape_wraps_utf8_mode(b"/\\d513/", CharacterMode::Utf8, b"\x01")]
     #[case::preserves_invalid_utf8_script_byte(b"/\xC2/", CharacterMode::Utf8, b"\xC2")]
     // GNU sed emits the bare character for an escape it does not know.
     #[case::drops_unknown_escape(br"/a\q/", CharacterMode::Utf8, b"aq")]
