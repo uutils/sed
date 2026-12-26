@@ -3145,6 +3145,32 @@ fn list_default_wrap_width() {
         .stdout_is(format!("{}\\\na$\n", "a".repeat(69)));
 }
 
+#[test]
+fn list_wrap_width_from_cols() {
+    new_ucmd!()
+        .env("COLS", "12")
+        .args(&["-n", "l"])
+        .pipe_in(format!("{}\n", "a".repeat(12)))
+        .succeeds()
+        .stdout_is(format!("{}\\\n{}$\n", "a".repeat(10), "a".repeat(2)));
+
+    // An explicit -l option takes precedence over COLS.
+    new_ucmd!()
+        .env("COLS", "12")
+        .args(&["-n", "-l", "5", "l"])
+        .pipe_in("abcdefghij\n")
+        .succeeds()
+        .stdout_is("abcd\\\nefgh\\\nij$\n");
+
+    // Values below two are ignored and the default of 70 applies.
+    new_ucmd!()
+        .env("COLS", "1")
+        .args(&["-n", "l"])
+        .pipe_in(format!("{}\n", "a".repeat(70)))
+        .succeeds()
+        .stdout_is(format!("{}\\\na$\n", "a".repeat(69)));
+}
+
 #[rstest]
 #[case::cli(&["-l", "5", "l"], "abcd\\\nefgh\\\nij$\n")]
 #[case::command(&["-l", "5", "l 7"], "abcdef\\\nghij$\n")]

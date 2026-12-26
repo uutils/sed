@@ -343,6 +343,18 @@ pub fn character_mode_for_locale(locale: &str) -> UResult<CharacterMode> {
     }
 }
 
+/// Return the default line-wrap width for the `l` command.
+///
+/// GNU sed uses the value of `COLS` minus one when it is greater than one,
+/// and falls back to 70 otherwise.
+fn default_list_length() -> usize {
+    env::var("COLS")
+        .ok()
+        .and_then(|cols| cols.parse::<usize>().ok())
+        .filter(|&cols| cols > 1)
+        .map_or(70, |cols| cols - 1)
+}
+
 /// Return a ProcessingContext based on parsed CLI flags and environment.
 fn build_context(matches: &ArgMatches) -> UResult<ProcessingContext> {
     let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
@@ -364,7 +376,9 @@ fn build_context(matches: &ArgMatches) -> UResult<ProcessingContext> {
         in_place_suffix: matches
             .get_one::<String>("in-place")
             .and_then(|s| if s.is_empty() { None } else { Some(s.clone()) }),
-        length: matches.get_one::<u32>("length").map_or(70, |v| *v as usize),
+        length: matches
+            .get_one::<u32>("length")
+            .map_or_else(default_list_length, |v| *v as usize),
         quiet: matches.get_flag("quiet"),
         posix: matches.get_flag("posix"),
         separate: matches.get_flag("separate") || matches.contains_id("in-place"),
