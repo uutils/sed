@@ -1112,6 +1112,25 @@ fn subst_byte_escape_matches_invalid_input_in_c_locale() {
         .stdout_is_bytes(b"Z\n");
 }
 
+/// Numeric replacement escapes stay raw bytes in UTF-8 mode.
+#[test]
+fn subst_numeric_escapes_write_raw_bytes_in_c_utf8_locale() {
+    for (script, expected) in [
+        (r"s/./\d255/", &b"\xff\n"[..]),
+        (r"s/./\o377/", &b"\xff\n"[..]),
+        (r"s/./\xff/", &b"\xff\n"[..]),
+        (r"s/./\x6/", &b"\x06\n"[..]),
+        (r"s/./\d513/", &b"\x01\n"[..]),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "C.UTF-8")
+            .args(&["-e", script])
+            .pipe_in("a\n")
+            .succeeds()
+            .stdout_is_bytes(expected);
+    }
+}
+
 /// Match raw invalid UTF-8 script bytes as literal bytes in UTF-8 mode.
 #[test]
 fn subst_raw_invalid_script_bytes_match_literal_in_c_utf8_locale() {
