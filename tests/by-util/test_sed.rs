@@ -3161,6 +3161,64 @@ fn list_wrap_width(#[case] args: &[&str], #[case] expected: &str) {
         .stdout_is(expected);
 }
 
+// GNU sed takes the width of `l` without an argument from COLS, minus one.
+#[rstest]
+#[case::wraps("12", "hello world 1234567890\n", "hello worl\\\nd 12345678\\\n90$\n")]
+#[case::one_char_per_line("2", "ab\n", "\\\na\\\nb$\n")]
+#[case::negative_disables_wrapping("-5", "abcdefghij\n", "abcdefghij$\n")]
+fn list_cols_wrap_width(#[case] cols: &str, #[case] input: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .env("COLS", cols)
+        .args(&["-n", "l"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[test]
+fn list_cols_that_do_not_set_width_keep_default() {
+    let input = format!("{}\n", "a".repeat(70));
+    let expected = format!("{}\\\na$\n", "a".repeat(69));
+    for cols in ["abc", "0", "1"] {
+        new_ucmd!()
+            .env("COLS", cols)
+            .args(&["-n", "l"])
+            .pipe_in(input.clone())
+            .succeeds()
+            .stdout_is(expected.clone());
+    }
+}
+
+#[test]
+fn list_explicit_width_overrides_cols() {
+    new_ucmd!()
+        .env("COLS", "4")
+        .args(&["-n", "l 20"])
+        .pipe_in("abcdefghij\n")
+        .succeeds()
+        .stdout_is("abcdefghij$\n");
+    new_ucmd!()
+        .env("COLS", "20")
+        .args(&["-n", "-l", "5", "l"])
+        .pipe_in("abcdefghij\n")
+        .succeeds()
+        .stdout_is("abcd\\\nefgh\\\nij$\n");
+}
+
+#[test]
+fn posix_rejects_list_line_length() {
+    new_ucmd!()
+        .args(&["--posix", "-n", "l11"])
+        .fails()
+        .code_is(1)
+        .stderr_contains("extra characters after command");
+    new_ucmd!()
+        .args(&["-n", "l11"])
+        .pipe_in("abc\n")
+        .succeeds()
+        .stdout_is("abc$\n");
+}
+
 #[rstest]
 #[case::unwrapped("l 0", format!("{}$\n", "\\001".repeat(2048)))]
 #[case::wrapped("l 4101", format!("{}\\\n{}$\n", "\\001".repeat(1025), "\\001".repeat(1023)))]

@@ -1509,8 +1509,12 @@ fn compile_number_command(
     line.advance(); // Skip the command character
     line.eat_spaces(); // Skip any leading whitespace
 
-    // An exit code after q is a GNU extension.
-    if context.posix && cmd.code == 'q' && !line.eol() && line.current().is_ascii_digit() {
+    // An exit code after q and a line length after l are GNU extensions.
+    if context.posix
+        && matches!(cmd.code, 'q' | 'l')
+        && !line.eol()
+        && line.current().is_ascii_digit()
+    {
         return compilation_error(lines, line, "extra characters after command");
     }
 

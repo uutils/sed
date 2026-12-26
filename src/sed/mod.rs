@@ -343,6 +343,41 @@ pub fn character_mode_for_locale(locale: &str) -> UResult<CharacterMode> {
     }
 }
 
+/// The default wrap length of the `l` command. GNU sed takes it from the
+/// `COLS` environment variable, read like C's `atoi` and minus one. Values of
+/// 0 or 1, and values that do not start with a number, leave the default of
+/// 70; a negative value disables wrapping, as `l 0` does.
+fn line_length_from_cols(cols: Option<&str>) -> usize {
+    const DEFAULT_LINE_LENGTH: usize = 70;
+    let Some(cols) = cols else {
+        return DEFAULT_LINE_LENGTH;
+    };
+    let cols = cols.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let (negative, digits) = match cols.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, cols.strip_prefix('+').unwrap_or(cols)),
+    };
+    let digits = &digits[..digits.bytes().take_while(u8::is_ascii_digit).count()];
+    if digits.is_empty() {
+        return DEFAULT_LINE_LENGTH;
+    }
+    // A value too large for the type leaves no practical limit.
+    let value: i64 = digits.parse().unwrap_or(i64::MAX);
+    let value = if negative { -value } else { value };
+    if value < 0 {
+        0
+    } else if value > 1 {
+        usize::try_from(value - 1).unwrap_or(usize::MAX)
+    } else {
+        DEFAULT_LINE_LENGTH
+    }
+}
+
+/// The `l` command width from the environment, when `-l` is not given.
+fn default_line_length() -> usize {
+    line_length_from_cols(env::var("COLS").ok().as_deref())
+}
+
 /// Return a ProcessingContext based on parsed CLI flags and environment.
 fn build_context(matches: &ArgMatches) -> UResult<ProcessingContext> {
     let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
@@ -364,7 +399,9 @@ fn build_context(matches: &ArgMatches) -> UResult<ProcessingContext> {
         in_place_suffix: matches
             .get_one::<String>("in-place")
             .and_then(|s| if s.is_empty() { None } else { Some(s.clone()) }),
-        length: matches.get_one::<u32>("length").map_or(70, |v| *v as usize),
+        length: matches
+            .get_one::<u32>("length")
+            .map_or_else(default_line_length, |v| *v as usize),
         quiet: matches.get_flag("quiet"),
         posix: matches.get_flag("posix"),
         separate: matches.get_flag("separate") || matches.contains_id("in-place"),
@@ -614,6 +651,27 @@ mod tests {
 
         assert_eq!(ctx_default.length, 70);
         assert_eq!(ctx_custom.length, 120);
+    }
+
+    #[rstest]
+    #[case::unset(None, 70)]
+    #[case::two(Some("2"), 1)]
+    #[case::twelve(Some("12"), 11)]
+    #[case::zero(Some("0"), 70)]
+    #[case::one(Some("1"), 70)]
+    #[case::negative(Some("-5"), 0)]
+    #[case::not_a_number(Some("abc"), 70)]
+    #[case::empty(Some(""), 70)]
+    #[case::atoi_suffix(Some("12x"), 11)]
+    #[case::leading_space(Some(" 12"), 11)]
+    #[case::plus_sign(Some("+12"), 11)]
+    fn test_line_length_from_cols(#[case] cols: Option<&str>, #[case] expected: usize) {
+        assert_eq!(line_length_from_cols(cols), expected);
+    }
+
+    #[test]
+    fn test_line_length_from_overflowing_cols_does_not_wrap() {
+        assert!(line_length_from_cols(Some("99999999999999999999")) > 1_000_000);
     }
 
     #[rstest]
