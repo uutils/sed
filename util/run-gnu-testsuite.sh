@@ -291,11 +291,11 @@ skip_() {
 }
 
 compare_() {
-    diff "$1" "$2" > /dev/null 2>&1
+    diff -u "$1" "$2"
 }
 
 compare() {
-    diff "$1" "$2" > /dev/null 2>&1
+    compare_ "$@"
 }
 
 # Run a command and check that it returns the expected exit code
@@ -304,7 +304,7 @@ returns_() {
     shift
     "$@"
     local actual_rc=$?
-    if [[ $actual_rc -ne $expected_rc ]]; then
+    if [ "$actual_rc" -ne "$expected_rc" ]; then
         return 1
     fi
     return 0
@@ -463,7 +463,7 @@ run_gnu_shell_test() {
             error_message="Exit code: $test_exit_code"
             if [[ "$VERBOSE" == "true" ]]; then
                 echo "  | Exit code: $test_exit_code"
-                echo "  | $test_output" | head -5
+                echo "  | $test_output" | head -20
             fi
             record_result "$test_name" "FAIL" "$error_message"
             ;;
