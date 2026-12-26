@@ -1047,8 +1047,12 @@ pub fn process_all_files(
 
     for (index, path) in files.into_iter().enumerate() {
         context.last_file = index == last_file_index;
-        let mut reader = LineReader::open(&path)
-            .map_err_context(|| format!("error opening input file {}", path.quote()))?;
+        let mut reader = if context.in_place && path.as_os_str() == "-" {
+            LineReader::open_file(&path)
+        } else {
+            LineReader::open(&path)
+        }
+        .map_err_context(|| format!("error opening input file {}", path.quote()))?;
         let output = in_place.begin(&path)?;
 
         if context.separate || index == 0 {
@@ -1187,7 +1191,7 @@ mod tests {
 
         let mut out_file = tempfile().unwrap();
         let mut output = OutputBuffer::new(Box::new(out_file.try_clone().unwrap()));
-        let mut line_reader = LineReader::open(&input_file.path().to_path_buf()).unwrap();
+        let mut line_reader = LineReader::open(input_file.path()).unwrap();
 
         let mut context = ProcessingContext {
             quiet: true, // Suppress auto-print so only the appended line shows.
