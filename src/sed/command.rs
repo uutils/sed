@@ -17,6 +17,7 @@ use crate::sed::script_line_provider::ScriptLineProvider;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::path::PathBuf; // For file descriptors and equivalent
 use std::rc::Rc;
 use uucore::error::UResult;
@@ -124,6 +125,11 @@ pub enum ReplacementPart {
     Literal(Vec<u8>), // Normal text
     WholeMatch,       // &
     Group(u32),       // \1 to \9
+    Upper,            // \U: uppercase until \L or \E (GNU extension)
+    Lower,            // \L: lowercase until \U or \E (GNU extension)
+    UpperFirst,       // \u: uppercase next character (GNU extension)
+    LowerFirst,       // \l: lowercase next character (GNU extension)
+    End,              // \E: end \U/\L conversion (GNU extension)
 }
 
 // The maximum value allowed in regex quantifier
@@ -155,6 +161,68 @@ impl Default for ReplacementTemplate {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaseConversion {
+    Upper,
+    Lower,
+}
+
+impl CaseConversion {
+    fn map_byte(self, byte: u8) -> u8 {
+        match self {
+            Self::Upper => byte.to_ascii_uppercase(),
+            Self::Lower => byte.to_ascii_lowercase(),
+        }
+    }
+
+    fn map_char(self, ch: char) -> char {
+        // sed needs simple mappings. Rust's full mappings can expand one
+        // character into several, e.g. ß to SS and İ to i plus a dot.
+        const MAPPER: icu_casemap::CaseMapperBorrowed<'static> = icu_casemap::CaseMapper::new();
+        if ch.is_ascii() {
+            return char::from(self.map_byte(ch as u8));
+        }
+        match self {
+            Self::Upper => MAPPER.simple_uppercase(ch),
+            Self::Lower => MAPPER.simple_lowercase(ch),
+        }
+    }
+}
+
+fn append_converted(
+    result: &mut Vec<u8>,
+    input: &[u8],
+    persistent: Option<CaseConversion>,
+    mut single: Option<CaseConversion>,
+    character_mode: CharacterMode,
+) {
+    result.reserve(input.len());
+    let mut next_case = || single.take().or(persistent);
+    if character_mode == CharacterMode::Byte || input.is_ascii() {
+        for &b in input {
+            result.push(next_case().map_or(b, |case| case.map_byte(b)));
+        }
+        return;
+    }
+
+    for chunk in input.utf8_chunks() {
+        let mut chars = chunk.valid().chars();
+        while let Some(ch) = chars.next() {
+            let mapped = next_case().map_or(ch, |case| case.map_char(ch));
+            result.extend_from_slice(mapped.encode_utf8(&mut [0; 4]).as_bytes());
+            if persistent.is_none() {
+                result.extend_from_slice(chars.as_str().as_bytes());
+                break;
+            }
+        }
+        if !chunk.invalid().is_empty() {
+            // The invalid byte consumes a pending conversion too.
+            next_case();
+            result.extend_from_slice(chunk.invalid());
+        }
+    }
+}
+
 impl ReplacementTemplate {
     /// Construct from the parts
     pub fn new(parts: Vec<ReplacementPart>) -> Self {
@@ -175,16 +243,71 @@ impl ReplacementTemplate {
         }
     }
 
+    fn render_parts<'a, E>(
+        &self,
+        character_mode: CharacterMode,
+        group: impl Fn(usize) -> Result<&'a [u8], E>,
+    ) -> Result<Vec<u8>, E> {
+        if let [ReplacementPart::Literal(s)] = self.parts.as_slice() {
+            return Ok(s.clone());
+        }
+
+        let mut result = Vec::new();
+        let mut persistent = None;
+        let mut single = None;
+        let mut carried = None;
+        for part in &self.parts {
+            let direct = single.take();
+            let first = direct.or(carried.take());
+            let bytes = match part {
+                ReplacementPart::Literal(s) => s.as_slice(),
+                ReplacementPart::WholeMatch => group(0)?,
+                ReplacementPart::Group(n) => group(*n as usize)?,
+                ReplacementPart::Upper => {
+                    persistent = Some(CaseConversion::Upper);
+                    continue;
+                }
+                ReplacementPart::Lower => {
+                    persistent = Some(CaseConversion::Lower);
+                    continue;
+                }
+                ReplacementPart::End => {
+                    persistent = None;
+                    continue;
+                }
+                ReplacementPart::UpperFirst => {
+                    single = Some(CaseConversion::Upper);
+                    continue;
+                }
+                ReplacementPart::LowerFirst => {
+                    single = Some(CaseConversion::Lower);
+                    continue;
+                }
+            };
+
+            if bytes.is_empty() {
+                // GNU sed carries \u or \l past one empty capture only.
+                carried = direct;
+            } else if persistent.is_none() && first.is_none() {
+                result.extend_from_slice(bytes);
+            } else {
+                append_converted(&mut result, bytes, persistent, first, character_mode);
+            }
+        }
+        Ok(result)
+    }
+
     /// Apply the template to the given RE captures.
     /// Example:
     /// let result = regex.replace_all(input, |caps: &Captures| {
-    ///    template.apply_captures(&command, caps) });
-    /// Returns an error if a backreference in the template was not matched by the RE.
-    pub fn apply_captures(&self, command: &Command, caps: &Captures) -> UResult<Vec<u8>> {
-        let mut result = Vec::new();
-
-        // Invalid group numbers may end here through (unkown at compile time)
-        // reused REs.
+    ///    template.apply_captures(&command, caps, character_mode) });
+    /// A reused RE may have fewer groups than the template requires.
+    pub fn apply_captures(
+        &self,
+        command: &Command,
+        caps: &Captures<'_>,
+        character_mode: CharacterMode,
+    ) -> UResult<Vec<u8>> {
         if self.max_group_number > caps.len() - 1 && !self.missing_groups_are_empty {
             return runtime_error(
                 &command.location,
@@ -195,41 +318,16 @@ impl ReplacementTemplate {
             );
         }
 
-        for part in &self.parts {
-            match part {
-                ReplacementPart::Literal(s) => result.extend_from_slice(s),
-
-                ReplacementPart::WholeMatch => {
-                    result
-                        .extend_from_slice(caps.get(0)?.map(|m| m.as_bytes()).unwrap_or_default());
-                }
-
-                ReplacementPart::Group(n) => {
-                    let i: usize = (*n).try_into().unwrap();
-                    result
-                        .extend_from_slice(caps.get(i)?.map(|m| m.as_bytes()).unwrap_or_default());
-                }
-            }
-        }
-
-        Ok(result)
+        self.render_parts(character_mode, |i| {
+            Ok(caps.get(i)?.map(|m| m.as_bytes()).unwrap_or_default())
+        })
     }
 
     /// Apply the template to the given RE single match.
-    pub fn apply_match(&self, m: &Match) -> Vec<u8> {
-        let mut result = Vec::new();
-
-        for part in &self.parts {
-            match part {
-                ReplacementPart::Literal(s) => result.extend_from_slice(s),
-
-                ReplacementPart::WholeMatch => result.extend_from_slice(m.as_bytes()),
-
-                ReplacementPart::Group(_) => {
-                    panic!("unexpected Regex group replacement")
-                }
-            }
-        }
+    pub fn apply_match(&self, m: &Match<'_>, character_mode: CharacterMode) -> Vec<u8> {
+        let Ok(result) = self.render_parts(character_mode, |i| {
+            Ok::<_, Infallible>(if i == 0 { m.as_bytes() } else { &[] })
+        });
         result
     }
 }
@@ -482,6 +580,24 @@ mod tests {
         "x:123",
         b"key: x, value: 123"
     )]
+    #[case::unmatched_group(
+        vec![ReplacementPart::Literal(b"X".to_vec()), ReplacementPart::Group(1)],
+        "(a)?b",
+        "b",
+        b"X"
+    )]
+    #[case::pending_after_empty_group(
+        vec![ReplacementPart::UpperFirst, ReplacementPart::Group(1), ReplacementPart::Literal(b"xy".to_vec())],
+        "(b?)-",
+        "-",
+        b"Xy"
+    )]
+    #[case::persistent_after_empty_group(
+        vec![ReplacementPart::Upper, ReplacementPart::Group(1), ReplacementPart::Literal(b"xy".to_vec())],
+        "(b?)-",
+        "-",
+        b"XY"
+    )]
     fn test_apply_captures(
         #[case] parts: Vec<ReplacementPart>,
         #[case] re: &str,
@@ -493,7 +609,9 @@ mod tests {
         let caps = caps_for(re, input);
         let cmd = Command::default();
 
-        let result = template.apply_captures(&cmd, &caps).unwrap();
+        let result = template
+            .apply_captures(&cmd, &caps, CharacterMode::Utf8)
+            .unwrap();
         assert_eq!(result, expected);
     }
 
@@ -506,7 +624,21 @@ mod tests {
         ]);
         let m = Match::from_bytes(1, 3, b"\xE9x");
 
-        assert_eq!(template.apply_match(&m), b"<\xE9x>");
+        assert_eq!(template.apply_match(&m, CharacterMode::Utf8), b"<\xE9x>");
+    }
+
+    #[rstest]
+    #[case::continuation(b"\x80abc", b"\x80ABC")]
+    #[case::overlong(b"\xC0\xAF", b"\xC0\xAF")]
+    #[case::out_of_range(b"\xF5\x80\x80\x80", b"\xF5\x80\x80\x80")]
+    #[case::truncated(b"\xE2\x82", b"\xE2\x82")]
+    #[case::interrupted(b"\xE2\x28\xA1", b"\xE2\x28\xA1")]
+    #[case::mixed("é € 😀abc".as_bytes(), "É € 😀ABC".as_bytes())]
+    fn test_case_conversion_matched_bytes(#[case] input: &[u8], #[case] expected: &[u8]) {
+        let template =
+            ReplacementTemplate::new(vec![ReplacementPart::Upper, ReplacementPart::WholeMatch]);
+        let m = Match::from_bytes(0, input.len(), input);
+        assert_eq!(template.apply_match(&m, CharacterMode::Utf8), expected);
     }
 
     #[test]
@@ -522,7 +654,7 @@ mod tests {
         let caps = caps_for(r"(\w+):(\d+)", input);
         let cmd = Command::default();
 
-        let result = template.apply_captures(&cmd, &caps);
+        let result = template.apply_captures(&cmd, &caps, CharacterMode::Utf8);
         assert!(result.is_err());
 
         let msg = result.unwrap_err().to_string();
@@ -531,6 +663,10 @@ mod tests {
 
     // max_group_number
     #[rstest]
+    #[case::with_case_conversion(
+        vec![ReplacementPart::UpperFirst, ReplacementPart::Group(2), ReplacementPart::End],
+        2
+    )]
     #[case::with_groups(
         vec![
             ReplacementPart::Literal(b"a".to_vec()),
