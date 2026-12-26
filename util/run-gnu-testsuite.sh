@@ -290,21 +290,26 @@ skip_() {
     exit $EXIT_SKIP
 }
 
+# Report the differences on stderr so that a failing comparison is visible in
+# the recorded test output instead of being discarded.
 compare_() {
-    diff "$1" "$2" > /dev/null 2>&1
+    diff -u "$1" "$2" >&2
 }
 
 compare() {
-    diff "$1" "$2" > /dev/null 2>&1
+    diff -u "$1" "$2" >&2
 }
 
-# Run a command and check that it returns the expected exit code
+# Run a command and check that it returns the expected exit code.
+# Keep this POSIX-compliant: the GNU test scripts are run under /bin/sh,
+# which is dash on Debian/Ubuntu and has no `[[` builtin.
 returns_() {
     local expected_rc="$1"
     shift
     "$@"
     local actual_rc=$?
-    if [[ $actual_rc -ne $expected_rc ]]; then
+    if [ "$actual_rc" -ne "$expected_rc" ]; then
+        echo "returns_: command returned $actual_rc, expected $expected_rc: $*" >&2
         return 1
     fi
     return 0
