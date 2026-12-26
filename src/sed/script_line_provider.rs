@@ -65,6 +65,11 @@ impl ScriptLineProvider {
         }
     }
 
+    /// Return whether the currently processed script is the first source.
+    pub fn is_first_source(&self) -> bool {
+        matches!(&self.state, State::Active { index: 0, .. })
+    }
+
     /// Return the currently processed script descriptive name.
     pub fn get_input_name(&self) -> &str {
         match &self.state {

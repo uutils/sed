@@ -3456,6 +3456,15 @@ fn script_file_named_like_in_place_option() -> std::io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn comment_n_only_applies_to_first_script_source() {
+    new_ucmd!()
+        .args(&["-e", "=", "-e", "#n"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is("1\na\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn in_place_edit_follow_symlink_edits_target() -> Result<(), Box<dyn std::error::Error>> {
