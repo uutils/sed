@@ -262,6 +262,27 @@ fn push_class_byte(
     }
 }
 
+/// The character classes POSIX defines. GNU sed rejects any other name
+/// rather than passing it to the regex engine, which accepts names of its
+/// own such as `word` and `ascii`.
+fn is_posix_class_name(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"alnum"
+            | b"alpha"
+            | b"blank"
+            | b"cntrl"
+            | b"digit"
+            | b"graph"
+            | b"lower"
+            | b"print"
+            | b"punct"
+            | b"space"
+            | b"upper"
+            | b"xdigit"
+    )
+}
+
 /// Parse a POSIX RE character class returning it as bytes.
 /// This functionality is needed to avoid terminating delimited
 /// sequences when a delimiter appears within a character class.
@@ -369,6 +390,10 @@ fn parse_character_class(
                         line,
                         "Unterminated POSIX character class, equivalence or collating symbol",
                     );
+                }
+
+                if marker == ':' && !is_posix_class_name(&inner) {
+                    return compilation_error(lines, line, "Invalid character class name");
                 }
 
                 continue;
