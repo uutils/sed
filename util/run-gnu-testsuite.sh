@@ -5,17 +5,23 @@
 # lightweight shim for the gnulib test framework (init.sh) and injecting
 # our Rust sed binary via PATH.
 #
-# Usage: ./util/run-gnu-testsuite.sh [options]
+# Usage: ./util/run-gnu-testsuite.sh [options] [TEST...]
+#
+# TEST is the name of a test from GNU sed's testsuite/ directory, with or
+# without the "testsuite/" prefix and the ".sh" suffix (e.g. "8bit" or
+# "testsuite/8bit.sh"). Without TEST, every test is run.
 #
 # Options:
 #   -h, --help                Show this help message
 #   -v, --verbose             Run tests with verbose output
+#                             (the whole output when TEST is given)
 #   -q, --quiet               Run tests quietly (only show failures)
 #   --json-output FILE        Output results to JSON file
 #
 # Examples:
 #   ./util/run-gnu-testsuite.sh                    # Run all tests
 #   ./util/run-gnu-testsuite.sh -v                 # Run with verbose output
+#   ./util/run-gnu-testsuite.sh -v 8bit            # Run only the 8bit test
 
 # Don't exit on failure since test failures are expected
 set -o pipefail
@@ -28,6 +34,7 @@ VERBOSE=false
 QUIET=false
 JSON_OUTPUT_FILE=""
 DETAILED_RESULTS=()
+SELECTED_TESTS=()
 
 # Statistics
 TOTAL_TESTS=0
@@ -36,17 +43,21 @@ FAILED_TESTS=0
 SKIPPED_TESTS=0
 
 usage() {
-    echo "Usage: $0 [options]"
+    echo "Usage: $0 [options] [TEST...]"
+    echo
+    echo "Run only the given tests (e.g. '8bit' or 'testsuite/8bit.sh'); default: all of them."
     echo
     echo "Options:"
     echo "  -h, --help                Show this help message"
     echo "  -v, --verbose             Run tests with verbose output"
+    echo "                            (the whole output when TEST is given)"
     echo "  -q, --quiet               Run tests quietly (only show failures)"
     echo "  --json-output FILE        Output results to JSON file"
     echo
     echo "Examples:"
     echo "  $0                        # Run all tests"
     echo "  $0 -v                     # Run with verbose output"
+    echo "  $0 -v 8bit                # Run only the 8bit test"
     echo "  $0 --json-output out.json # Output results to JSON file"
     echo
     echo "Environment variables:"
@@ -167,15 +178,23 @@ while [[ $# -gt 0 ]]; do
             JSON_OUTPUT_FILE="$2"
             shift 2
             ;;
+        --)
+            shift
+            for test_arg; do
+                test_arg="${test_arg#testsuite/}"
+                SELECTED_TESTS+=("${test_arg%.sh}")
+            done
+            break
+            ;;
         -*)
             echo "Unknown option: $1"
             usage
             exit 1
             ;;
         *)
-            echo "Unknown argument: $1"
-            usage
-            exit 1
+            test_arg="${1#testsuite/}"
+            SELECTED_TESTS+=("${test_arg%.sh}")
+            shift
             ;;
     esac
 done
@@ -443,7 +462,7 @@ run_gnu_shell_test() {
             log_skip "$test_name"
             SKIPPED_TESTS=$((SKIPPED_TESTS + 1))
             if [[ "$VERBOSE" == "true" ]]; then
-                echo "  | $test_output" | head -3
+                echo "  | $test_output" | head -"$SKIP_LINES"
             fi
             record_result "$test_name" "SKIP" "$test_output"
             ;;
@@ -453,7 +472,7 @@ run_gnu_shell_test() {
             error_message="Framework failure: $test_output"
             if [[ "$VERBOSE" == "true" ]]; then
                 echo "  | Framework failure"
-                echo "  | $test_output" | head -5
+                echo "  | $test_output" | head -"$FAIL_LINES"
             fi
             record_result "$test_name" "FAIL" "$error_message"
             ;;
@@ -463,7 +482,7 @@ run_gnu_shell_test() {
             error_message="Exit code: $test_exit_code"
             if [[ "$VERBOSE" == "true" ]]; then
                 echo "  | Exit code: $test_exit_code"
-                echo "  | $test_output" | head -5
+                echo "  | $test_output" | head -"$FAIL_LINES"
             fi
             record_result "$test_name" "FAIL" "$error_message"
             ;;
@@ -473,6 +492,22 @@ run_gnu_shell_test() {
 # Run all GNU testsuite shell script tests
 run_gnu_shell_tests() {
     log_info "Running GNU testsuite shell script tests..."
+
+    if [[ ${#SELECTED_TESTS[@]} -gt 0 ]]; then
+        # A test named on the command line must exist: count a typo as a failure.
+        for t in "${SELECTED_TESTS[@]}"; do
+            if [[ -f "$GNU_TESTSUITE_DIR/$t.sh" ]]; then
+                run_gnu_shell_test "$GNU_TESTSUITE_DIR/$t.sh"
+            else
+                log_error "$t (test not found in $GNU_TESTSUITE_DIR)"
+                TOTAL_TESTS=$((TOTAL_TESTS + 1))
+                FAILED_TESTS=$((FAILED_TESTS + 1))
+                record_result "$t" "FAIL" "Test not found"
+            fi
+        done
+        log_info "Ran ${#SELECTED_TESTS[@]} shell script tests"
+        return
+    fi
 
     # Collect all .sh test files
     local shell_files=()
@@ -518,6 +553,14 @@ chmod +x "$SED_WRAPPER_DIR/sed"
 SHIM_SRCDIR="$TEST_WORK_DIR/srcdir"
 if [[ "$GNU_TESTSUITE_AVAILABLE" == "true" ]]; then
     create_test_shim "$SHIM_SRCDIR" "$GNU_TESTSUITE_DIR"
+fi
+
+# Lines of test output shown by --verbose; everything when tests are named.
+SKIP_LINES=3
+FAIL_LINES=5
+if [[ ${#SELECTED_TESTS[@]} -gt 0 ]]; then
+    SKIP_LINES=1000000
+    FAIL_LINES=1000000
 fi
 
 # Main test execution
