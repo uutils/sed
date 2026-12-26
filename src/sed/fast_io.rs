@@ -119,12 +119,15 @@ pub struct ReadLineCursor {
     buffer: Vec<u8>,
 }
 
+/// Default buffer size used when reading input streams.
+const READ_BUFFER_SIZE: usize = 8 * 1024;
+
 impl ReadLineCursor {
-    /// Construct from anything that implements `Read`.
-    fn new<R: Read + 'static>(r: R) -> Self {
-        let buf = BufReader::new(r);
+    /// Construct from `r` with a specific read buffer capacity.
+    fn with_capacity<R: Read + 'static>(r: R, capacity: usize) -> Self {
+        let reader = BufReader::with_capacity(capacity, r);
         Self {
-            reader: Box::new(buf),
+            reader: Box::new(reader),
             buffer: Vec::new(),
         }
     }
@@ -455,57 +458,89 @@ pub enum LineReader<'a> {
     _Phantom(std::marker::PhantomData<&'a ()>),
 }
 
-/// Return a LineReader that uses the ReadInput method fot the specified file.
-fn line_reader_read_input(file: File) -> io::Result<LineReader<'static>> {
-    let boxed: Box<dyn Read> = Box::new(file);
-    let reader = BufReader::new(boxed);
-    Ok(LineReader::ReadInput(ReadLineCursor::new(reader)))
+/// Return a LineReader that uses the ReadInput method for the specified file.
+fn line_reader_read_input_with_capacity(
+    file: File,
+    capacity: usize,
+) -> io::Result<LineReader<'static>> {
+    Ok(LineReader::ReadInput(ReadLineCursor::with_capacity(
+        file, capacity,
+    )))
+}
+
+/// Return a reader for standard input without the large buffer that
+/// `io::Stdin` uses internally.
+#[cfg(unix)]
+fn unbuffered_stdin() -> io::Result<Box<dyn Read>> {
+    use std::os::unix::io::FromRawFd;
+
+    // Duplicate the descriptor so the returned File shares the current file
+    // offset with the parent process and does not close standard input.
+    // SAFETY: `STDIN_FILENO` is a valid descriptor for dup(); no pointers are involved.
+    let fd = unsafe { libc::dup(libc::STDIN_FILENO) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a freshly duplicated, valid file descriptor owned by us.
+    Ok(Box::new(unsafe { File::from_raw_fd(fd) }))
+}
+
+#[cfg(not(unix))]
+fn unbuffered_stdin() -> io::Result<Box<dyn Read>> {
+    let stdin = io::stdin();
+    Ok(Box::new(stdin.lock()))
 }
 
 impl<'a> LineReader<'a> {
     /// Open the specified file for line input.
     // Use "-" to read from the standard input.
     pub fn open(path: &PathBuf) -> io::Result<Self> {
+        Self::open_with_capacity(path, READ_BUFFER_SIZE)
+    }
+
+    /// Open the specified file for line input without reading ahead.
+    pub fn open_unbuffered(path: &PathBuf) -> io::Result<Self> {
+        Self::open_with_capacity(path, 1)
+    }
+
+    fn open_with_capacity(path: &PathBuf, capacity: usize) -> io::Result<Self> {
         if path.as_os_str() == "-" {
-            let stdin = io::stdin();
-            let boxed: Box<dyn Read> = Box::new(stdin.lock());
-            let reader = BufReader::new(boxed);
-            return Ok(LineReader::ReadInput(ReadLineCursor::new(reader)));
+            let boxed: Box<dyn Read> = if capacity == 1 {
+                unbuffered_stdin()?
+            } else {
+                let stdin = io::stdin();
+                Box::new(stdin.lock())
+            };
+            return Ok(LineReader::ReadInput(ReadLineCursor::with_capacity(
+                boxed, capacity,
+            )));
         }
 
         let file = File::open(path)?;
 
         #[cfg(unix)]
-        {
+        if capacity > 1 {
             // SAFETY: assumes the input file is not modified while mapped (cannot be enforced).
-            match unsafe { Mmap::map(&file) } {
-                Ok(mapped_file) => {
-                    // SAFETY: mmap owns the data and lives in the same variant
-                    let slice: &'static [u8] = unsafe {
-                        std::slice::from_raw_parts(mapped_file.as_ptr(), mapped_file.len())
-                    };
-                    let cursor = MmapLineCursor::new(file, slice);
-                    Ok(LineReader::MmapInput {
-                        mapped_file,
-                        cursor,
-                    })
-                }
-                // Fallback to ReadInput
-                Err(_) => line_reader_read_input(file),
+            if let Ok(mapped_file) = unsafe { Mmap::map(&file) } {
+                // SAFETY: mmap owns the data and lives in the same variant
+                let slice: &'static [u8] =
+                    unsafe { std::slice::from_raw_parts(mapped_file.as_ptr(), mapped_file.len()) };
+                let cursor = MmapLineCursor::new(file, slice);
+                return Ok(LineReader::MmapInput {
+                    mapped_file,
+                    cursor,
+                });
             }
         }
 
-        #[cfg(not(unix))]
-        {
-            line_reader_read_input(file)
-        }
+        line_reader_read_input_with_capacity(file, capacity)
     }
 
     /// Open the specified file to read as a stream.
     #[cfg(test)]
     pub fn open_stream(path: &PathBuf) -> io::Result<Self> {
         let file = File::open(path)?;
-        line_reader_read_input(file)
+        line_reader_read_input_with_capacity(file, READ_BUFFER_SIZE)
     }
 
     /// Return the next line, if available.

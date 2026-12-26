@@ -1040,15 +1040,20 @@ pub fn process_all_files(
     files: Vec<PathBuf>,
     context: &mut ProcessingContext,
 ) -> UResult<()> {
-    context.unbuffered = context.unbuffered || io::stdout().is_terminal();
+    let unbuffered_input = context.unbuffered;
+    context.unbuffered = unbuffered_input || io::stdout().is_terminal();
 
     let mut in_place = InPlace::new(context.clone());
     let last_file_index = files.len() - 1;
 
     for (index, path) in files.into_iter().enumerate() {
         context.last_file = index == last_file_index;
-        let mut reader = LineReader::open(&path)
-            .map_err_context(|| format!("error opening input file {}", path.quote()))?;
+        let mut reader = if unbuffered_input {
+            LineReader::open_unbuffered(&path)
+        } else {
+            LineReader::open(&path)
+        }
+        .map_err_context(|| format!("error opening input file {}", path.quote()))?;
         let output = in_place.begin(&path)?;
 
         if context.separate || index == 0 {
