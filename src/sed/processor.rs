@@ -23,11 +23,12 @@ use memchr::memchr;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ffi::OsStr;
+use std::fs;
 use std::io::{self, IsTerminal, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UResult, set_exit_code};
+use uucore::error::{FromIo, UResult, USimpleError, set_exit_code, strip_errno};
 
 /// Return the specified command variant or panic.
 // Example: let path = extract_variant!(command, Path);
@@ -1034,6 +1035,66 @@ fn reset_latched_address_ranges(range_commands: &mut [Rc<RefCell<Command>>]) {
     }
 }
 
+/// Maximum number of symbolic links resolved for one input file under
+/// `--follow-symlinks`, matching GNU sed.
+const MAX_SYMLINK_DEPTH: usize = 40;
+
+/// Resolve the final component of `path` through a chain of symbolic links
+/// the way GNU `sed --follow-symlinks` does: the link target replaces the last
+/// path component, relative targets keep the directory prefix as written (no
+/// canonicalization), and the link is resolved before the file is opened.
+fn follow_symlinks(path: &Path) -> UResult<PathBuf> {
+    let mut current = path.to_path_buf();
+    let mut links_followed = 0;
+    loop {
+        let metadata = fs::symlink_metadata(&current).map_err(|err| {
+            USimpleError::new(
+                4,
+                format!(
+                    "couldn't readlink {}: {}",
+                    current.display(),
+                    strip_errno(&err)
+                ),
+            )
+        })?;
+        if !metadata.file_type().is_symlink() {
+            return Ok(current);
+        }
+        if links_followed == MAX_SYMLINK_DEPTH {
+            return Err(USimpleError::new(
+                4,
+                format!(
+                    "couldn't follow symlink {}: Too many levels of symbolic links",
+                    path.display()
+                ),
+            ));
+        }
+        let target = fs::read_link(&current).map_err(|err| {
+            USimpleError::new(
+                4,
+                format!(
+                    "couldn't readlink {}: {}",
+                    current.display(),
+                    strip_errno(&err)
+                ),
+            )
+        })?;
+        current = join_link_target(&current, &target);
+        links_followed += 1;
+    }
+}
+
+/// Return the path a symbolic link points to: an absolute target replaces the
+/// link, while a relative target keeps the directory prefix of the link as
+/// written (GNU `sed --follow-symlinks` does not canonicalize it).
+fn join_link_target(link: &Path, target: &Path) -> PathBuf {
+    if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        link.parent().unwrap_or_else(|| Path::new("")).join(target)
+    }
+}
+
 /// Process all input files
 pub fn process_all_files(
     commands: Option<Rc<RefCell<Command>>>,
@@ -1047,6 +1108,14 @@ pub fn process_all_files(
 
     for (index, path) in files.into_iter().enumerate() {
         context.last_file = index == last_file_index;
+        // `--follow-symlinks` resolves symlinks before the input is opened,
+        // and `F` reports the resolved name. Without `-i`, `-` denotes
+        // standard input rather than a file to resolve.
+        let path = if context.follow_symlinks && (context.in_place || path.as_os_str() != "-") {
+            follow_symlinks(&path)?
+        } else {
+            path
+        };
         let mut reader = LineReader::open(&path)
             .map_err_context(|| format!("error opening input file {}", path.quote()))?;
         let output = in_place.begin(&path)?;
@@ -1115,6 +1184,24 @@ mod tests {
     #[case::unicode_escape_astral('😀', r"\U0001F600")]
     fn test_readable_char(#[case] ch: char, #[case] expected: &str) {
         assert_eq!(readable_char(ch), expected);
+    }
+
+    #[rstest]
+    #[case::bare_link("link.txt", "target.txt", "target.txt")]
+    #[case::explicit_current_dir("./link.txt", "target.txt", "./target.txt")]
+    #[case::subdir_link("sub/rel.txt", "../target.txt", "sub/../target.txt")]
+    #[case::chain_in_subdir("sub/b1.txt", "broken.txt", "sub/broken.txt")]
+    fn test_join_link_target(#[case] link: &str, #[case] target: &str, #[case] expected: &str) {
+        assert_eq!(
+            join_link_target(Path::new(link), Path::new(target)),
+            Path::new(expected)
+        );
+    }
+
+    #[test]
+    fn test_join_link_target_absolute() {
+        let target = std::env::temp_dir().join("abs-target.txt");
+        assert_eq!(join_link_target(Path::new("sub/link.txt"), &target), target);
     }
 
     #[rstest]
