@@ -942,6 +942,30 @@ fn test_invalid_unicode_escape_is_the_bare_letter() {
 }
 
 #[test]
+fn test_control_escape_before_replacement_delimiter() {
+    new_ucmd!()
+        .args(&[r"s/a/\c/"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_only("\\\n");
+    new_ucmd!()
+        .args(&[r"s/a/x\c/"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_only("x\\\n");
+    new_ucmd!()
+        .args(&[r"s|a|x\c|"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_only("x\\\n");
+    new_ucmd!()
+        .args(&[r"s/a/\c\//"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_only("o\n");
+}
+
+#[test]
 fn test_control_backslash_escape() {
     // \c\\ is a single control-backslash (0x1c) in the regex, the
     // replacement and y strings.
