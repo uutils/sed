@@ -4616,3 +4616,25 @@ fn test_lone_lead_byte_delimiter() {
         .succeeds()
         .stdout_only("y\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn unbuffered_input_does_not_read_ahead() -> Result<(), Box<dyn std::error::Error>> {
+    let temp_dir = assert_fs::TempDir::new()?;
+    let input = temp_dir.child("input");
+    input.write_str("1\n2\n3\n")?;
+
+    let mut file = fs::File::open(input.path())?;
+    let stdin = std::process::Stdio::from(file.try_clone()?);
+    let output = std::process::Command::new(uutests::util::get_tests_binary())
+        .args(["-u", "1q"])
+        .stdin(stdin)
+        .output()?;
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"1\n");
+
+    let mut remainder = String::new();
+    file.read_to_string(&mut remainder)?;
+    assert_eq!(remainder, "2\n3\n");
+    Ok(())
+}
