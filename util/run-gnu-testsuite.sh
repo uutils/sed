@@ -275,10 +275,14 @@ fail=0
 abs_top_srcdir="$srcdir"
 export abs_top_srcdir
 
-# Create a temp directory for the test and cd into it
+# Create a temp directory for the test and cd into its "test" subdirectory.
+# bsd-wrapper runs bsd.sh without an argument, so bsd.sh uses ../sed/sed:
+# make that our sed.
 test_dir_=$(mktemp -d)
 trap 'rm -rf "$test_dir_"' EXIT
-cd "$test_dir_" || exit $EXIT_FRAMEWORK_FAILURE
+mkdir "$test_dir_/sed" "$test_dir_/test" || exit $EXIT_FRAMEWORK_FAILURE
+ln -s "$(command -v sed)" "$test_dir_/sed/sed" || exit $EXIT_FRAMEWORK_FAILURE
+cd "$test_dir_/test" || exit $EXIT_FRAMEWORK_FAILURE
 
 framework_failure_() {
     echo "FRAMEWORK FAILURE: $*" >&2
@@ -290,24 +294,22 @@ skip_() {
     exit $EXIT_SKIP
 }
 
+# Show the differences, so that the verbose output says why a test failed
 compare_() {
-    diff "$1" "$2" > /dev/null 2>&1
+    diff -u "$1" "$2"
 }
 
 compare() {
-    diff "$1" "$2" > /dev/null 2>&1
+    compare_ "$@"
 }
 
-# Run a command and check that it returns the expected exit code
+# Run a command and succeed only if it exits with the expected status.
+# The tests run under /bin/sh, so this must be POSIX sh.
 returns_() {
-    local expected_rc="$1"
+    returns_expected_=$1
     shift
     "$@"
-    local actual_rc=$?
-    if [[ $actual_rc -ne $expected_rc ]]; then
-        return 1
-    fi
-    return 0
+    test $? -eq "$returns_expected_"
 }
 
 path_prepend_() {
