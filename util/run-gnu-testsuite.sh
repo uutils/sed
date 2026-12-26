@@ -531,7 +531,7 @@ run_gnu_shell_tests() {
 
         # Skip scripts that aren't actual tests
         case "$base" in
-            "help-version"|"panic-"*|"debug"|"Makefile"|"init")
+            "help-version"|"panic-"*|"debug"|"Makefile"|"init"|"bsd")
                 continue
                 ;;
         esac
