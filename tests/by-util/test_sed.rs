@@ -4096,6 +4096,38 @@ fn test_write_file_failure() {
 }
 
 #[test]
+fn test_substitute_write_file_failure() {
+    new_ucmd!()
+        .args(&["s/a/b/w /xyzzy/xyzy", LINES1])
+        .fails()
+        .code_is(4)
+        .stderr_contains("error: creating file '/xyzzy/xyzy':");
+}
+
+// A short output stays buffered, so the error only shows when flushing on exit.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_write_file_flush_error() {
+    new_ucmd!()
+        .args(&["-n", "w /dev/full", LINES1])
+        .fails()
+        .code_is(4)
+        .stderr_contains("error: writing to file '/dev/full':");
+}
+
+// An output larger than the buffer fails while the script is still running.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_write_file_write_error() {
+    let (at, mut ucmd) = uutests::at_and_ucmd!();
+    at.write("large", &"line\n".repeat(10_000));
+    ucmd.args(&["-n", "w /dev/full", "large"])
+        .fails()
+        .code_is(4)
+        .stderr_contains("error: writing to file '/dev/full':");
+}
+
+#[test]
 fn test_missing_substitute_re() {
     new_ucmd!()
         .args(&["l;s//foo/", LINES1])

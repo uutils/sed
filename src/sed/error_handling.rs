@@ -215,7 +215,7 @@ pub fn runtime_error<T>(location: &ScriptLocation, msg: impl ToString) -> UResul
 }
 
 /// Fail with msg as an I/O error at the command's location, such as an
-/// output file that cannot be created.
+/// output file that cannot be created or written.
 /// The error's exit code is 4.
 pub fn io_error<T>(location: &ScriptLocation, msg: impl ToString) -> UResult<T> {
     location_error(location, msg, 4)
