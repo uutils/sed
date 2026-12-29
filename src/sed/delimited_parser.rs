@@ -266,7 +266,7 @@ fn push_class_byte(
 /// This functionality is needed to avoid terminating delimited
 /// sequences when a delimiter appears within a character class.
 /// While at it, handle escaped characters for the sake of consistency.
-/// Under --posix no backslash escape is recognized here, as GNU sed does,
+/// Under --posix or POSIXLY_CORRECT no backslash escape is recognized here, as GNU sed does,
 /// although they all remain available outside bracket expressions.
 fn parse_character_class(
     lines: &ScriptLineProvider,
@@ -446,7 +446,7 @@ fn parse_regex(
     line: &mut ScriptCharProvider,
     regex_mode: RegexMode,
 ) -> UResult<Vec<u8>> {
-    parse_regex_for_mode(lines, line, regex_mode, CharacterMode::Utf8, false)
+    parse_regex_for_mode(lines, line, regex_mode, CharacterMode::Utf8, false, false)
 }
 
 /// Return true if a backslash followed by `c` is a GNU regular expression
@@ -469,6 +469,7 @@ pub fn parse_regex_for_mode(
     regex_mode: RegexMode,
     character_mode: CharacterMode,
     posix: bool,
+    posixly_correct: bool,
 ) -> UResult<Vec<u8>> {
     let delimiter = scan_delimiter(lines, line)?;
     let mut result = Vec::new();
@@ -489,7 +490,8 @@ pub fn parse_regex_for_mode(
         }
         match c {
             '[' if delimiter != '[' => {
-                let cc = parse_character_class(lines, line, character_mode, posix)?;
+                let cc =
+                    parse_character_class(lines, line, character_mode, posix || posixly_correct)?;
                 result.extend_from_slice(&cc);
                 continue;
             }
@@ -1112,7 +1114,8 @@ mod tests {
     ) {
         let (lines, mut line) = make_providers(input);
         let parsed =
-            parse_regex_for_mode(&lines, &mut line, mode, CharacterMode::Utf8, true).unwrap();
+            parse_regex_for_mode(&lines, &mut line, mode, CharacterMode::Utf8, true, false)
+                .unwrap();
         assert_eq!(parsed, expected);
     }
 
