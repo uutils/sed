@@ -10,7 +10,7 @@
 
 use crate::sed::command::{
     Address, AppendElement, CharacterMode, Command, CommandData, InputAction, NextLine,
-    ProcessingContext, Transliteration,
+    ProcessingContext, TransUnit, Transliteration,
 };
 use crate::sed::delimited_parser::os_string_from_bytes;
 use crate::sed::error_handling::{ScriptLocation, input_runtime_error, semantic_error};
@@ -453,12 +453,7 @@ fn substitute(
 }
 
 /// Apply the specified transliteration in the provided pattern space.
-fn transliterate(
-    pattern: &mut IOChunk,
-    trans: &Transliteration,
-    location: &ScriptLocation,
-    context: &ProcessingContext,
-) -> UResult<()> {
+fn transliterate(pattern: &mut IOChunk, trans: &Transliteration, context: &ProcessingContext) {
     if context.character_mode == CharacterMode::Byte || trans.is_byte_identity {
         let text = pattern.as_bytes();
         let mut result = Vec::with_capacity(text.len());
@@ -476,35 +471,45 @@ fn transliterate(
             pattern.set_to_bytes(result, pattern.is_newline_terminated());
         }
 
-        return Ok(());
+        return;
     }
 
-    let text = pattern.as_str().map_err(|e| {
-        input_runtime_error::<()>(
-            location,
-            context,
-            format!("failed to decode pattern space as UTF-8 for transliteration: {e}"),
-        )
-        .unwrap_err()
-    })?;
-    let mut result = String::with_capacity(text.len());
+    let bytes = pattern.as_bytes();
+    let mut result = Vec::with_capacity(bytes.len());
     let mut replaced = false;
+    let mut utf8_buf = [0u8; 4];
 
-    // Perform the transliteration.
-    for ch in text.chars() {
-        let mapped = trans.lookup_char(ch);
-        if mapped != ch {
-            replaced = true;
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            let mapped = trans.lookup_char_unit(ch);
+            if mapped != TransUnit::Char(ch) {
+                replaced = true;
+            }
+            match mapped {
+                TransUnit::Char(c) => {
+                    result.extend_from_slice(c.encode_utf8(&mut utf8_buf).as_bytes());
+                }
+                TransUnit::Byte(b) => result.push(b),
+            }
         }
-        result.push(mapped);
+        for &byte in chunk.invalid() {
+            let mapped = trans.lookup_invalid_byte(byte);
+            if mapped != TransUnit::Byte(byte) {
+                replaced = true;
+            }
+            match mapped {
+                TransUnit::Char(c) => {
+                    result.extend_from_slice(c.encode_utf8(&mut utf8_buf).as_bytes());
+                }
+                TransUnit::Byte(b) => result.push(b),
+            }
+        }
     }
 
     // Lazy replace.
     if replaced {
-        pattern.set_to_string(result, pattern.is_newline_terminated());
+        pattern.set_to_bytes(result, pattern.is_newline_terminated());
     }
-
-    Ok(())
 }
 
 /// Output any data queued for output at the end of the cycle.
@@ -971,7 +976,7 @@ fn process_file(
                 }
                 'y' => {
                     let trans = extract_variant!(command, Transliteration);
-                    transliterate(&mut pattern, trans, &command.location, context)?;
+                    transliterate(&mut pattern, trans, context);
                 }
                 'z' => {
                     // Clear the pattern contents, but preserve newline state

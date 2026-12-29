@@ -8,7 +8,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-use crate::sed::command::{CharacterMode, ParsedTransliteration, RE_DUP_MAX, RegexMode};
+use crate::sed::command::{CharacterMode, ParsedTransliteration, RE_DUP_MAX, RegexMode, TransUnit};
 use crate::sed::error_handling::{bracket_syntax_error, compilation_error};
 use crate::sed::script_char_provider::ScriptCharProvider;
 use crate::sed::script_line_provider::ScriptLineProvider;
@@ -111,17 +111,15 @@ pub fn push_script_char(bytes: &mut Vec<u8>, ch: char, character_mode: Character
     }
 }
 
-/// Decode parsed script bytes as UTF-8 for character-mode parsing.
-fn parsed_bytes_to_utf8(
-    lines: &ScriptLineProvider,
-    line: &ScriptCharProvider,
-    bytes: Vec<u8>,
-    description: &str,
-) -> UResult<String> {
-    String::from_utf8(bytes).map_err(|e| {
-        compilation_error::<String>(lines, line, format!("invalid UTF-8 in {description}: {e}"))
-            .unwrap_err()
-    })
+/// Decode transliteration bytes in UTF-8 mode into Unicode characters and
+/// isolated invalid UTF-8 bytes.
+fn decode_trans_units(bytes: &[u8]) -> Vec<TransUnit> {
+    let mut units = Vec::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        units.extend(chunk.valid().chars().map(TransUnit::Char));
+        units.extend(chunk.invalid().iter().copied().map(TransUnit::Byte));
+    }
+    units
 }
 
 /// Parse a character escape valid in all contexts (RE pattern, substitution,
@@ -484,6 +482,15 @@ pub fn parse_regex_for_mode(
     let mut can_quantify = false;
     let mut quantifier_without_atom = false;
     while !line.eol() {
+        if character_mode == CharacterMode::Utf8
+            && let Some(bytes) = line.next_utf8_multibyte()
+        {
+            if is_ere {
+                can_quantify = true;
+            }
+            result.extend_from_slice(bytes);
+            continue;
+        }
         let c = line.current();
         if is_ere && c != delimiter {
             let is_quantifier = matches!(c, '*' | '+' | '?') || (c == '{' && delimiter != '{');
@@ -530,6 +537,10 @@ pub fn parse_regex_for_mode(
                 }
                 if let Some(decoded) = parse_char_escape(lines, line)? {
                     push_script_char(&mut result, decoded, character_mode);
+                } else if character_mode == CharacterMode::Utf8
+                    && let Some(bytes) = line.next_utf8_multibyte()
+                {
+                    result.extend_from_slice(bytes);
                 } else {
                     // Unknown letter and zero escapes are literal in sed;
                     // buffer anchors still need their regex-engine spelling.
@@ -746,6 +757,12 @@ fn parse_transliteration_bytes(
     let mut result = Vec::new();
 
     while !line.eol() {
+        if character_mode == CharacterMode::Utf8
+            && let Some(bytes) = line.next_utf8_multibyte()
+        {
+            result.extend_from_slice(bytes);
+            continue;
+        }
         match line.current() {
             '\\' => {
                 line.advance();
@@ -760,6 +777,10 @@ fn parse_transliteration_bytes(
                 }
                 if let Some(decoded) = parse_char_escape(lines, line)? {
                     push_script_char(&mut result, decoded, character_mode);
+                } else if character_mode == CharacterMode::Utf8
+                    && let Some(bytes) = line.next_utf8_multibyte()
+                {
+                    result.extend_from_slice(bytes);
                 } else {
                     result.push(line.current_byte());
                     line.advance();
@@ -783,8 +804,7 @@ pub fn parse_transliteration_for_mode(
     let bytes = parse_transliteration_bytes(lines, line, character_mode)?;
     match character_mode {
         CharacterMode::Byte => Ok(ParsedTransliteration::Bytes(bytes)),
-        CharacterMode::Utf8 => parsed_bytes_to_utf8(lines, line, bytes, "transliteration string")
-            .map(ParsedTransliteration::Text),
+        CharacterMode::Utf8 => Ok(ParsedTransliteration::Units(decode_trans_units(&bytes))),
     }
 }
 
@@ -809,19 +829,16 @@ mod tests {
     }
 
     #[test]
-    fn test_parsed_bytes_to_utf8_accepts_valid_utf8() {
-        let lines = ScriptLineProvider::with_active_state("test.sed", 1);
-        let line = ScriptCharProvider::new("");
-        let text = parsed_bytes_to_utf8(&lines, &line, "é".as_bytes().to_vec(), "test").unwrap();
-        assert_eq!(text, "é");
-    }
-
-    #[test]
-    fn test_parsed_bytes_to_utf8_rejects_invalid_utf8() {
-        let lines = ScriptLineProvider::with_active_state("test.sed", 1);
-        let line = ScriptCharProvider::new("");
-        let err = parsed_bytes_to_utf8(&lines, &line, b"\xE9".to_vec(), "test").unwrap_err();
-        assert!(err.to_string().contains("invalid UTF-8 in test"));
+    fn test_decode_trans_units_handles_valid_and_invalid_utf8() {
+        assert_eq!(
+            decode_trans_units(b"a\xCE\xC3\xA9\xA6"),
+            vec![
+                TransUnit::Char('a'),
+                TransUnit::Byte(0xCE),
+                TransUnit::Char('é'),
+                TransUnit::Byte(0xA6),
+            ]
+        );
     }
 
     fn make_providers(input: &str) -> (ScriptLineProvider, ScriptCharProvider) {
@@ -1201,7 +1218,10 @@ mod tests {
 
     #[rstest]
     #[case::bytes(CharacterMode::Byte, ParsedTransliteration::Bytes(b"a\xE9".to_vec()))]
-    #[case::utf8(CharacterMode::Utf8, ParsedTransliteration::Text("aé".to_string()))]
+    #[case::utf8(
+        CharacterMode::Utf8,
+        ParsedTransliteration::Units(vec![TransUnit::Char('a'), TransUnit::Char('é')])
+    )]
     fn test_parse_transliteration_for_mode(
         #[case] mode: CharacterMode,
         #[case] expected: ParsedTransliteration,

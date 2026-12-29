@@ -8,19 +8,40 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 
 #[derive(Debug, PartialEq)]
-/// The specification of a script: through a string or a file
+/// The specification of a script: through a string, raw bytes, or a file
 pub enum ScriptValue {
     StringVal(String),
+    BytesVal(Vec<u8>),
     PathVal(PathBuf),
+}
+
+impl ScriptValue {
+    /// Convert a CLI script argument into a [`ScriptValue`], preserving
+    /// non-UTF-8 bytes on Unix.
+    pub fn from_os_string(value: OsString) -> UResult<Self> {
+        match value.into_string() {
+            Ok(s) => Ok(Self::StringVal(s)),
+            #[cfg(unix)]
+            Err(os) => Ok(Self::BytesVal(os.into_vec())),
+            #[cfg(not(unix))]
+            Err(_) => Err(USimpleError::new(
+                1,
+                "invalid UTF-8 in script argument".to_string(),
+            )),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -144,6 +165,15 @@ impl ScriptLineProvider {
         match &self.sources[next_index] {
             ScriptValue::StringVal(s) => {
                 let cursor = std::io::Cursor::new(s.as_bytes().to_vec());
+                self.state = State::Active {
+                    index: next_index,
+                    reader: Box::new(BufReader::new(cursor)),
+                    input_name: format!("<script argument {}>", next_index + 1),
+                    line_number: 0,
+                };
+            }
+            ScriptValue::BytesVal(bytes) => {
+                let cursor = std::io::Cursor::new(bytes.clone());
                 self.state = State::Active {
                     index: next_index,
                     reader: Box::new(BufReader::new(cursor)),
@@ -339,5 +369,15 @@ mod tests {
         let mut provider = ScriptLineProvider::new(input);
 
         assert_eq!(provider.next_line().unwrap().unwrap(), b"s/\xC2\xE7/X/");
+    }
+
+    #[test]
+    fn test_bytes_source_preserves_invalid_utf8_bytes() {
+        let input = vec![ScriptValue::BytesVal(b"s/\xC2\xE7/X/\ny/\xCE/Z/".to_vec())];
+        let mut provider = ScriptLineProvider::new(input);
+
+        assert_eq!(provider.next_line().unwrap().unwrap(), b"s/\xC2\xE7/X/");
+        assert_eq!(provider.next_line().unwrap().unwrap(), b"y/\xCE/Z/");
+        assert!(provider.next_line().unwrap().is_none());
     }
 }

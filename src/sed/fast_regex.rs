@@ -19,11 +19,14 @@ use memchr::memmem;
 use regex::bytes::{
     CaptureMatches as ByteCaptureMatches, Captures as ByteCaptures, Regex as ByteRegex,
 };
+use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock};
 use uucore::error::{UResult, USimpleError};
 
 use crate::sed::command::CharacterMode;
 use crate::sed::fast_io::IOChunk;
+use crate::sed::script_char_provider::utf8_multibyte_len;
 
 /// Convert raw pattern bytes into a valid String pattern for regex::bytes.
 fn byte_regex_pattern(pattern: &[u8]) -> String {
@@ -32,12 +35,162 @@ fn byte_regex_pattern(pattern: &[u8]) -> String {
         if byte > 0x7F {
             // This might result in an invalid Unicode character
             // so encode it as a hex escape.
-            out.push_str(&format!(r"\x{byte:02X}"));
+            let _ = write!(out, r"\x{byte:02X}");
         } else {
             out.push(byte as char);
         }
     }
     out
+}
+
+/// Convert a UTF-8-mode regex pattern that may contain isolated invalid UTF-8
+/// bytes into a valid `regex::bytes` pattern string, matching invalid bytes
+/// outside bracket expressions via `(?-u:\xNN)` while keeping Unicode mode for
+/// valid characters.
+fn utf8_byte_regex_pattern(pattern: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(pattern) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(pattern.len());
+    let mut pos = 0;
+    while pos < pattern.len() {
+        match pattern[pos] {
+            b'\\' => {
+                pos += 1;
+                if let Some(&next) = pattern.get(pos) {
+                    if next.is_ascii() {
+                        out.push('\\');
+                        out.push(char::from(next));
+                        pos += 1;
+                    } else if let Some(len) = utf8_multibyte_len(&pattern[pos..]) {
+                        out.push_str(std::str::from_utf8(&pattern[pos..pos + len]).unwrap());
+                        pos += len;
+                    } else {
+                        let _ = write!(out, r"(?-u:\x{next:02X})");
+                        pos += 1;
+                    }
+                } else {
+                    out.push('\\');
+                }
+            }
+            b'[' => {
+                pos = append_utf8_bracket_class(pattern, pos, &mut out);
+            }
+            b if b.is_ascii() => {
+                out.push(char::from(b));
+                pos += 1;
+            }
+            b => {
+                if let Some(len) = utf8_multibyte_len(&pattern[pos..]) {
+                    out.push_str(std::str::from_utf8(&pattern[pos..pos + len]).unwrap());
+                    pos += len;
+                } else {
+                    let _ = write!(out, r"(?-u:\x{b:02X})");
+                    pos += 1;
+                }
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Translate one bracket expression `[...]` starting at `start` into `out`,
+/// dropping invalid UTF-8 bytes (which cannot match any valid UTF-8 character
+/// inside a Unicode bracket expression).
+fn append_utf8_bracket_class(pattern: &[u8], start: usize, out: &mut String) -> usize {
+    let mut pos = start + 1;
+    let negated = pattern.get(pos) == Some(&b'^');
+    if negated {
+        pos += 1;
+    }
+
+    let mut body = String::new();
+    let mut has_member = false;
+    if pattern.get(pos) == Some(&b']') {
+        body.push(']');
+        has_member = true;
+        pos += 1;
+    }
+
+    while pos < pattern.len() {
+        match pattern[pos] {
+            b']' => {
+                if has_member {
+                    out.push('[');
+                    if negated {
+                        out.push('^');
+                    }
+                    out.push_str(&body);
+                    out.push(']');
+                } else if negated {
+                    // Negated class of only invalid bytes matches any valid UTF-8 char.
+                    out.push_str(r"[\s\S]");
+                } else {
+                    // Positive class of only invalid bytes matches nothing.
+                    out.push_str("[a&&b]");
+                }
+                return pos + 1;
+            }
+            b'\\' => {
+                body.push('\\');
+                pos += 1;
+                if let Some(&next) = pattern.get(pos) {
+                    if next.is_ascii() {
+                        body.push(char::from(next));
+                        has_member = true;
+                        pos += 1;
+                    } else if let Some(len) = utf8_multibyte_len(&pattern[pos..]) {
+                        body.push_str(std::str::from_utf8(&pattern[pos..pos + len]).unwrap());
+                        has_member = true;
+                        pos += len;
+                    } else {
+                        body.pop();
+                        pos += 1;
+                    }
+                }
+            }
+            b'[' if matches!(pattern.get(pos + 1), Some(b':' | b'.' | b'=')) => {
+                let marker = pattern[pos + 1];
+                let nested_start = pos;
+                pos += 2;
+                let mut closed = false;
+                while pos + 1 < pattern.len() {
+                    if pattern[pos] == marker && pattern[pos + 1] == b']' {
+                        pos += 2;
+                        closed = true;
+                        break;
+                    }
+                    pos += 1;
+                }
+                if closed && let Ok(s) = std::str::from_utf8(&pattern[nested_start..pos]) {
+                    body.push_str(s);
+                    has_member = true;
+                }
+            }
+            b if b.is_ascii() => {
+                body.push(char::from(b));
+                has_member = true;
+                pos += 1;
+            }
+            _ => {
+                if let Some(len) = utf8_multibyte_len(&pattern[pos..]) {
+                    body.push_str(std::str::from_utf8(&pattern[pos..pos + len]).unwrap());
+                    has_member = true;
+                    pos += len;
+                } else {
+                    pos += 1;
+                }
+            }
+        }
+    }
+
+    // Unterminated bracket expression: pass through so the regex engine reports it.
+    out.push('[');
+    if negated {
+        out.push('^');
+    }
+    out.push_str(&body);
+    pos
 }
 
 /// REs requiring the fancy_regex capabilities rather than the
@@ -57,7 +210,7 @@ static NEEDS_FANCY_RE: LazyLock<ByteRegex> = LazyLock::new(|| ByteRegex::new(r"\
 // to handle state transitions, whereas plain string matching can
 // use tailored CPU string or vectored instructions.
 pub(crate) static NEEDS_RE: LazyLock<ByteRegex> = LazyLock::new(|| {
-    ByteRegex::new(
+    regex::bytes::RegexBuilder::new(
         r"(?x) # Turn on verbose mode
           ( ^                   # Non-escaped: i.e. at BOL
              | ^[^\\]            # or after a BOL non \
@@ -75,6 +228,9 @@ pub(crate) static NEEDS_RE: LazyLock<ByteRegex> = LazyLock::new(|| {
            )
         ",
     )
+    .unicode(false)
+    .dot_matches_new_line(true)
+    .build()
     .unwrap()
 });
 
@@ -290,9 +446,8 @@ impl Regex {
                         .map_err(|e| USimpleError::new(2, e.to_string()))?,
                 ))
             } else {
-                let pattern = std::str::from_utf8(pattern)
-                    .map_err(|e| USimpleError::new(2, e.to_string()))?;
-                let pattern = &ensure_dotall(pattern);
+                let pattern = utf8_byte_regex_pattern(pattern);
+                let pattern = &ensure_dotall(&pattern);
                 Ok(Self::Byte(
                     ByteRegex::new(pattern).map_err(|e| USimpleError::new(2, e.to_string()))?,
                 ))
@@ -939,5 +1094,29 @@ mod tests {
     #[case::leaves_malformed_flag_group_unchanged("(?iabc", "(?iabc")]
     fn test_ensure_dotall(#[case] input: &str, #[case] expected: &str) {
         assert_eq!(ensure_dotall(input), expected);
+    }
+
+    #[test]
+    fn test_utf8_regex_with_invalid_utf8_bytes() {
+        let re = Regex::new(b"\xCE.+", CharacterMode::Utf8).unwrap();
+        let mut chunk = IOChunk::new_from_str("");
+        chunk.set_to_bytes(b"\xCEabc".to_vec(), true);
+        assert!(re.is_match(&mut chunk).unwrap());
+
+        let re_class = Regex::new(b"[\xCE]", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"\xCE".to_vec(), true);
+        assert!(!re_class.is_match(&mut chunk).unwrap());
+
+        let re_neg = Regex::new(b"[^\xCE]", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"a".to_vec(), true);
+        assert!(re_neg.is_match(&mut chunk).unwrap());
+        chunk.set_to_bytes(b"\xCE".to_vec(), true);
+        assert!(!re_neg.is_match(&mut chunk).unwrap());
+
+        let re_mixed = Regex::new(b"[a\xCE]", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"a".to_vec(), true);
+        assert!(re_mixed.is_match(&mut chunk).unwrap());
+        chunk.set_to_bytes(b"\xCE".to_vec(), true);
+        assert!(!re_mixed.is_match(&mut chunk).unwrap());
     }
 }

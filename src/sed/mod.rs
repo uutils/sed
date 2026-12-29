@@ -185,7 +185,9 @@ pub fn uu_app() -> Command {
         .args_override_self(true)
         .infer_long_args(true)
         .args([
-            arg!([script] "Script to execute if not otherwise provided."),
+            Arg::new("script")
+                .help("Script to execute if not otherwise provided.")
+                .value_parser(clap::value_parser!(OsString)),
             Arg::new("file")
                 .help("Input files")
                 .value_parser(clap::value_parser!(PathBuf))
@@ -202,8 +204,13 @@ pub fn uu_app() -> Command {
                 .short_alias('r')
                 .help("Use extended regular expressions.")
                 .action(clap::ArgAction::SetTrue),
-            // As in GNU sed, a value may begin with `-`.
-            arg!(-e --expression <SCRIPT> "Add script to executed commands.")
+            // As in GNU sed, a value may begin with `-` or contain raw bytes.
+            Arg::new("expression")
+                .short('e')
+                .long("expression")
+                .value_name("SCRIPT")
+                .help("Add script to executed commands.")
+                .value_parser(clap::value_parser!(OsString))
                 .allow_hyphen_values(true)
                 .action(clap::ArgAction::Append),
             // Access with .get_many::<PathBuf>("file")
@@ -265,24 +272,27 @@ fn get_scripts_files(matches: &ArgMatches) -> UResult<(Vec<ScriptValue>, Vec<Pat
         // Second and third POSIX usage cases; clap script arg is actually an input file
         // sed [-En] -e script [-e script]... [-f script_file]... [file...]
         // sed [-En] [-e script]... -f script_file [-f script_file]... [file...]
-        if let Some(val) = matches.get_one::<String>("script") {
-            files.push(PathBuf::from(val.to_owned()));
+        if let Some(val) = matches.get_one::<OsString>("script") {
+            files.push(PathBuf::from(val));
         }
     } else {
         // First POSIX spec usage case; script is the first arg.
         // sed [-En] script [file...]
-        if let Some(val) = matches.get_one::<String>("script") {
-            indexed_scripts.push((0, ScriptValue::StringVal(val.to_owned())));
+        if let Some(val) = matches.get_one::<OsString>("script") {
+            indexed_scripts.push((0, ScriptValue::from_os_string(val.clone())?));
         } else {
             return Err(UUsageError::new(1, "missing script"));
         }
     }
 
-    // Capture -e occurrences (STRING)
+    // Capture -e occurrences (STRING or raw bytes)
     if let Some(indices) = matches.indices_of("expression") {
-        for (idx, val) in indices.zip(matches.get_many::<String>("expression").unwrap_or_default())
-        {
-            indexed_scripts.push((idx, ScriptValue::StringVal(val.to_owned())));
+        for (idx, val) in indices.zip(
+            matches
+                .get_many::<OsString>("expression")
+                .unwrap_or_default(),
+        ) {
+            indexed_scripts.push((idx, ScriptValue::from_os_string(val.clone())?));
         }
     }
 
@@ -465,6 +475,22 @@ mod tests {
         let expected_files: Vec<PathBuf> =
             expected_files.iter().copied().map(PathBuf::from).collect();
         assert_eq!(files, expected_files);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_get_scripts_files_preserves_non_utf8_script_arguments() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let raw_script = OsString::from_vec(b"s/\xCE/X/".to_vec());
+        let matches = parse_args([OsString::from("sed"), raw_script.clone()]).unwrap();
+        let (scripts, _) = get_scripts_files(&matches).unwrap();
+        assert_eq!(scripts, vec![ScriptValue::BytesVal(b"s/\xCE/X/".to_vec())]);
+
+        let matches =
+            parse_args([OsString::from("sed"), OsString::from("-e"), raw_script]).unwrap();
+        let (scripts, _) = get_scripts_files(&matches).unwrap();
+        assert_eq!(scripts, vec![ScriptValue::BytesVal(b"s/\xCE/X/".to_vec())]);
     }
 
     // build_context

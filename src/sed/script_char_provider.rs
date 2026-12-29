@@ -19,6 +19,20 @@ pub struct ScriptCharProvider {
     text: OnceCell<Option<Rc<str>>>,
 }
 
+/// Return the byte length (`2..=4`) if `bytes` begins with a valid multi-byte
+/// UTF-8 character, or `None` for ASCII or invalid/incomplete UTF-8 bytes.
+pub fn utf8_multibyte_len(bytes: &[u8]) -> Option<usize> {
+    let first = *bytes.first()?;
+    let len = match first {
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => return None,
+    };
+    let slice = bytes.get(..len)?;
+    std::str::from_utf8(slice).is_ok().then_some(len)
+}
+
 impl ScriptCharProvider {
     /// Build from raw script bytes.
     pub fn new(line: impl AsRef<[u8]>) -> Self {
@@ -76,6 +90,15 @@ impl ScriptCharProvider {
     /// Return the whole line being scanned.
     pub fn get_line(&self) -> &[u8] {
         &self.line
+    }
+
+    /// If the current position starts a valid multi-byte UTF-8 sequence,
+    /// return its bytes and advance past all of them.
+    pub fn next_utf8_multibyte(&mut self) -> Option<&[u8]> {
+        let len = utf8_multibyte_len(&self.line[self.pos..])?;
+        let start = self.pos;
+        self.pos += len;
+        Some(&self.line[start..self.pos])
     }
 
     /// Return the line as shared text, or `None` if it is not valid UTF-8.
@@ -170,5 +193,19 @@ mod tests {
         chars.advance();
         assert_eq!(chars.current(), 'a');
         assert_eq!(chars.current_byte(), b'a');
+    }
+
+    #[test]
+    fn test_next_utf8_multibyte() {
+        // Valid 2-byte UTF-8 U+00A6 (0xC2 0xA6) followed by raw 0xA6 delimiter.
+        let mut chars = ScriptCharProvider::new(vec![0xC2, 0xA6, 0xA6]);
+        assert_eq!(chars.next_utf8_multibyte(), Some(&[0xC2, 0xA6][..]));
+        assert_eq!(chars.current_byte(), 0xA6);
+        assert_eq!(chars.next_utf8_multibyte(), None);
+
+        // Incomplete UTF-8 lead byte followed by '/' must not consume '/'.
+        let mut chars = ScriptCharProvider::new(vec![0xCE, b'/']);
+        assert_eq!(chars.next_utf8_multibyte(), None);
+        assert_eq!(chars.get_pos(), 0);
     }
 }

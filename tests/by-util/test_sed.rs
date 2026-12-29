@@ -1947,20 +1947,39 @@ fn trans_utf8_escape_in_c_utf8_locale() {
         .stdout_is_bytes(b"Z\n");
 }
 
-/// Reject raw invalid UTF-8 transliteration script bytes in UTF-8 mode.
+/// Treat raw invalid UTF-8 transliteration script bytes as single bytes in UTF-8 mode.
 #[test]
-fn trans_raw_invalid_script_byte_rejected_in_c_utf8_locale() {
+fn trans_raw_invalid_script_byte_in_c_utf8_locale() {
     let mut script = NamedTempFile::new().expect("create temporary sed script");
     script
-        .write_all(b"y/\xE9/Z/")
+        .write_all(b"y/\xCE/Z/")
         .expect("write temporary sed script");
     let script_path = script.path().to_str().expect("temporary path is UTF-8");
 
+    // Raw invalid 0xCE maps to 'Z', while valid UTF-8 α (0xCE 0xB1) is unchanged.
     new_ucmd!()
         .env("LC_ALL", "C.UTF-8")
         .args(&["-f", script_path])
-        .fails()
-        .stderr_contains("invalid UTF-8 in transliteration string");
+        .pipe_in(b"\xCE\xCE\xB1\n".as_slice())
+        .succeeds()
+        .stdout_is_bytes(b"Z\xCE\xB1\n");
+
+    // Target can also be a raw invalid UTF-8 byte, and invalid bytes in input pass through.
+    let mut script_target = NamedTempFile::new().expect("create temporary sed script");
+    script_target
+        .write_all(b"y/a\xC3\xA9/\xA6X/")
+        .expect("write temporary sed script");
+    let script_target_path = script_target
+        .path()
+        .to_str()
+        .expect("temporary path is UTF-8");
+
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .args(&["-f", script_target_path])
+        .pipe_in(b"a\xC3\xA9\xCE\n".as_slice())
+        .succeeds()
+        .stdout_is_bytes(b"\xA6X\xCE\n");
 }
 
 #[test]
@@ -4827,6 +4846,103 @@ fn test_lone_lead_byte_delimiter() {
         .pipe_in("x\n")
         .succeeds()
         .stdout_only("y\n");
+}
+
+#[test]
+fn test_invalid_utf8_non_lead_byte_delimiter() {
+    let scene = TestScenario::new(util_name!());
+    // 0xA6 cannot start a UTF-8 sequence, so GNU sed treats it as a single-byte
+    // delimiter even in UTF-8 locales, without splitting U+00A6 (0xC2 0xA6).
+    scene.fixtures.write_bytes("subst", b"s\xa6a\xa6b\xa6\n");
+    scene
+        .ucmd()
+        .env("LC_ALL", "C.UTF-8")
+        .args(&["-f", "subst"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_only("b\n");
+
+    scene
+        .fixtures
+        .write_bytes("utf8_inside", b"s\xa6\xc2\xa6\xa6X\xa6\n");
+    scene
+        .ucmd()
+        .env("LC_ALL", "C.UTF-8")
+        .args(&["-f", "utf8_inside"])
+        .pipe_in(b"\xc2\xa6\n".as_slice())
+        .succeeds()
+        .stdout_only("X\n");
+
+    scene
+        .fixtures
+        .write_bytes("repl_utf8", b"s\xa6a\xa6\xc2\xa6\xa6\n");
+    scene
+        .ucmd()
+        .env("LC_ALL", "C.UTF-8")
+        .args(&["-f", "repl_utf8"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is_bytes(b"\xc2\xa6\n");
+
+    scene
+        .fixtures
+        .write_bytes("trans_utf8", b"y\xa6\xc2\xa6\xa6X\xa6\n");
+    scene
+        .ucmd()
+        .env("LC_ALL", "C.UTF-8")
+        .args(&["-f", "trans_utf8"])
+        .pipe_in(b"\xc2\xa6\n".as_slice())
+        .succeeds()
+        .stdout_only("X\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_invalid_utf8_script_cli_arguments() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    // Positional script with invalid UTF-8 byte delimiter.
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg(OsStr::from_bytes(b"s\xa6a\xa6b\xa6"))
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_only("b\n");
+
+    // -e script with incomplete/invalid UTF-8 bytes in literal and regex patterns.
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"s/\xc2\xe7/X/"))
+        .pipe_in(b"\xc2\xe7\n".as_slice())
+        .succeeds()
+        .stdout_only("X\n");
+
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"s/\xce.*/X/"))
+        .pipe_in(b"\xceabc\n".as_slice())
+        .succeeds()
+        .stdout_only("X\n");
+
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"s/[\xce]/X/"))
+        .pipe_in(b"\xce\n".as_slice())
+        .succeeds()
+        .stdout_is_bytes(b"\xce\n");
+
+    // -e transliteration with invalid UTF-8 byte.
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"y/a/\xa6/"))
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_is_bytes(b"\xa6\n");
 }
 
 #[test]
