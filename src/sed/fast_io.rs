@@ -39,7 +39,7 @@ use std::os::unix::io::AsRawFd;
 
 use std::str;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use uucore::error::UError;
 
 use uucore::error::USimpleError;
@@ -465,14 +465,18 @@ fn line_reader_read_input(file: File) -> io::Result<LineReader<'static>> {
 impl<'a> LineReader<'a> {
     /// Open the specified file for line input.
     // Use "-" to read from the standard input.
-    pub fn open(path: &PathBuf) -> io::Result<Self> {
+    pub fn open(path: &Path) -> io::Result<Self> {
         if path.as_os_str() == "-" {
             let stdin = io::stdin();
             let boxed: Box<dyn Read> = Box::new(stdin.lock());
             let reader = BufReader::new(boxed);
             return Ok(LineReader::ReadInput(ReadLineCursor::new(reader)));
         }
+        Self::open_file(path)
+    }
 
+    /// Open the specified named file for line input, even if its name is "-".
+    pub fn open_file(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
 
         #[cfg(unix)]
@@ -503,7 +507,7 @@ impl<'a> LineReader<'a> {
 
     /// Open the specified file to read as a stream.
     #[cfg(test)]
-    pub fn open_stream(path: &PathBuf) -> io::Result<Self> {
+    pub fn open_stream(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         line_reader_read_input(file)
     }
@@ -1293,7 +1297,7 @@ mod tests {
     #[case::test_small_file_unterminated(LineReader::open)]
     #[case::test_small_file_unterminated_stream(LineReader::open_stream)]
     fn test_small_file_unterminated(
-        #[case] open_reader: fn(&PathBuf) -> io::Result<LineReader>,
+        #[case] open_reader: fn(&Path) -> io::Result<LineReader>,
     ) -> io::Result<()> {
         // Create and fill the input temp file:
         let mut input = NamedTempFile::new()?;
