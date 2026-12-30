@@ -4927,11 +4927,94 @@ fn test_invalid_utf8_script_cli_arguments() {
         .succeeds()
         .stdout_only("X\n");
 
+    // Raw invalid UTF-8 lead byte matches the first byte of a valid multi-byte
+    // character in `s`, leaving the trailing byte (whereas `y` leaves `α` intact).
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"s/\xce.*/X/"))
+        .pipe_in("α\n")
+        .succeeds()
+        .stdout_is_bytes(b"X\xb1\n");
+
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"y/\xce/X/"))
+        .pipe_in("α\n")
+        .succeeds()
+        .stdout_only("α\n");
+
     new_ucmd!()
         .env("LC_ALL", "C.UTF-8")
         .arg("-e")
         .arg(OsStr::from_bytes(b"s/[\xce]/X/"))
         .pipe_in(b"\xce\n".as_slice())
+        .succeeds()
+        .stdout_is_bytes(b"\xce\n");
+
+    // Dropping \xce must not synthesize [a-z] from [a\xce-z] or [a-] from [a-\xce].
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"s/[a\xce-z]/X/"))
+        .pipe_in("b\n")
+        .fails()
+        .code_is(1);
+
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"s/[a-\xce]/X/g"))
+        .pipe_in(b"b-\xce\xc3\x8e\xc3\x8f\n".as_slice())
+        .succeeds()
+        .stdout_is_bytes(b"X-\xceX\xc3\x8f\n");
+
+    // Back-references with raw invalid UTF-8 bytes in pattern or input.
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"s/\\(a\\)\xce\\1/X/"))
+        .pipe_in(b"a\xcea\n".as_slice())
+        .succeeds()
+        .stdout_only("X\n");
+
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"s/\\(\xce\\)\\1/X/"))
+        .pipe_in(b"\xce\xce\n".as_slice())
+        .succeeds()
+        .stdout_only("X\n");
+
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"s/\\(a\\)\xce\\1/X/I"))
+        .pipe_in(b"a\xceA\na\xeea\n".as_slice())
+        .succeeds()
+        .stdout_is_bytes(b"X\na\xeea\n");
+
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .args(&["-e", r"s/\(a\)\1/X/"])
+        .pipe_in(b"aa\xce\n".as_slice())
+        .succeeds()
+        .stdout_is_bytes(b"X\xce\n");
+
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .args(&["-e", r"s/\(.\)\1/X/"])
+        .pipe_in(b"\xce\n".as_slice())
+        .succeeds()
+        .stdout_is_bytes(b"\xce\n");
+
+    // Raw invalid UTF-8 bytes in -e replacement string.
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"s/a/\xce/"))
+        .pipe_in("a\n")
         .succeeds()
         .stdout_is_bytes(b"\xce\n");
 

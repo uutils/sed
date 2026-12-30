@@ -19,9 +19,9 @@ pub struct ScriptCharProvider {
     text: OnceCell<Option<Rc<str>>>,
 }
 
-/// Return the byte length (`2..=4`) if `bytes` begins with a valid multi-byte
-/// UTF-8 character, or `None` for ASCII or invalid/incomplete UTF-8 bytes.
-pub fn utf8_multibyte_len(bytes: &[u8]) -> Option<usize> {
+/// Return the leading valid multi-byte UTF-8 character (`2..=4` bytes) if
+/// `bytes` begins with one, or `None` for ASCII or invalid/incomplete UTF-8.
+pub fn utf8_multibyte_str(bytes: &[u8]) -> Option<&str> {
     let first = *bytes.first()?;
     let len = match first {
         0xC2..=0xDF => 2,
@@ -30,7 +30,7 @@ pub fn utf8_multibyte_len(bytes: &[u8]) -> Option<usize> {
         _ => return None,
     };
     let slice = bytes.get(..len)?;
-    std::str::from_utf8(slice).is_ok().then_some(len)
+    std::str::from_utf8(slice).ok()
 }
 
 impl ScriptCharProvider {
@@ -95,7 +95,7 @@ impl ScriptCharProvider {
     /// If the current position starts a valid multi-byte UTF-8 sequence,
     /// return its bytes and advance past all of them.
     pub fn next_utf8_multibyte(&mut self) -> Option<&[u8]> {
-        let len = utf8_multibyte_len(&self.line[self.pos..])?;
+        let len = utf8_multibyte_str(&self.line[self.pos..])?.len();
         let start = self.pos;
         self.pos += len;
         Some(&self.line[start..self.pos])

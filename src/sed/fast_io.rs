@@ -219,13 +219,6 @@ impl<'a> IOChunk<'a> {
         }
     }
 
-    /// Set the object's contents to the specified string.
-    /// Convert it into Owned if needed.
-    pub fn set_to_string(&mut self, new_content: String, add_newline: bool) {
-        self.set_to_bytes(new_content.into_bytes(), add_newline);
-        self.utf8_verified.set(true);
-    }
-
     /// Set the object's contents to the specified bytes.
     /// Convert it into Owned if needed.
     pub fn set_to_bytes(&mut self, new_content: Vec<u8>, add_newline: bool) {

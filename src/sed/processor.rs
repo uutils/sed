@@ -479,30 +479,24 @@ fn transliterate(pattern: &mut IOChunk, trans: &Transliteration, context: &Proce
     let mut replaced = false;
     let mut utf8_buf = [0u8; 4];
 
+    let mut push_mapped = |orig: TransUnit, mapped: TransUnit| {
+        if mapped != orig {
+            replaced = true;
+        }
+        match mapped {
+            TransUnit::Char(c) => {
+                result.extend_from_slice(c.encode_utf8(&mut utf8_buf).as_bytes());
+            }
+            TransUnit::Byte(b) => result.push(b),
+        }
+    };
+
     for chunk in bytes.utf8_chunks() {
         for ch in chunk.valid().chars() {
-            let mapped = trans.lookup_char_unit(ch);
-            if mapped != TransUnit::Char(ch) {
-                replaced = true;
-            }
-            match mapped {
-                TransUnit::Char(c) => {
-                    result.extend_from_slice(c.encode_utf8(&mut utf8_buf).as_bytes());
-                }
-                TransUnit::Byte(b) => result.push(b),
-            }
+            push_mapped(TransUnit::Char(ch), trans.lookup_char_unit(ch));
         }
         for &byte in chunk.invalid() {
-            let mapped = trans.lookup_invalid_byte(byte);
-            if mapped != TransUnit::Byte(byte) {
-                replaced = true;
-            }
-            match mapped {
-                TransUnit::Char(c) => {
-                    result.extend_from_slice(c.encode_utf8(&mut utf8_buf).as_bytes());
-                }
-                TransUnit::Byte(b) => result.push(b),
-            }
+            push_mapped(TransUnit::Byte(byte), trans.lookup_invalid_byte(byte));
         }
     }
 

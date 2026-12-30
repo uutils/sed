@@ -20,7 +20,7 @@ use crate::sed::error_handling::{ScriptLocation, compilation_error, semantic_err
 use crate::sed::fast_regex::Regex;
 use crate::sed::named_reader::NamedReader;
 use crate::sed::named_writer::NamedWriter;
-use crate::sed::script_char_provider::{ScriptCharProvider, utf8_multibyte_len};
+use crate::sed::script_char_provider::{ScriptCharProvider, utf8_multibyte_str};
 use crate::sed::script_line_provider::{ScriptLineProvider, ScriptValue};
 
 use std::cell::RefCell;
@@ -825,7 +825,7 @@ fn group_stacked_quantifiers(pattern: &[u8], character_mode: CharacterMode) -> V
             _ => {
                 atom_start = Some(result.len());
                 let len = if character_mode == CharacterMode::Utf8 {
-                    utf8_multibyte_len(&pattern[pos..]).unwrap_or(1)
+                    utf8_multibyte_str(&pattern[pos..]).map_or(1, str::len)
                 } else {
                     1
                 };
@@ -1986,7 +1986,7 @@ mod tests {
     fn make_line_provider(lines: &[&str]) -> ScriptLineProvider {
         let input = lines
             .iter()
-            .map(|s| ScriptValue::StringVal((*s).to_string()))
+            .map(|s| ScriptValue::StringVal(s.as_bytes().to_vec()))
             .collect();
         ScriptLineProvider::new(input)
     }
@@ -2552,7 +2552,7 @@ mod tests {
     // compile
     #[test]
     fn test_compile_single_command() {
-        let scripts = vec![ScriptValue::StringVal("1q".to_string())];
+        let scripts = vec![ScriptValue::StringVal(b"1q".to_vec())];
         let mut opts = ProcessingContext::default();
 
         let result = compile(scripts, &mut opts).unwrap();
@@ -2572,7 +2572,7 @@ mod tests {
 
     #[test]
     fn test_compile_two_commands() {
-        let scripts = vec![ScriptValue::StringVal("l;q".to_string())];
+        let scripts = vec![ScriptValue::StringVal(b"l;q".to_vec())];
         let mut opts = ProcessingContext::default();
 
         let result = compile(scripts, &mut opts).unwrap();
@@ -2656,8 +2656,8 @@ mod tests {
     #[test]
     fn test_compile_replacement_line_continuation() {
         let script = vec![
-            ScriptValue::StringVal("/first line\\".to_string()),
-            ScriptValue::StringVal(" continued/".to_string()),
+            ScriptValue::StringVal(b"/first line\\".to_vec()),
+            ScriptValue::StringVal(b" continued/".to_vec()),
         ];
         let mut provider = ScriptLineProvider::new(script);
         let first_line = provider.next_line().unwrap().unwrap();

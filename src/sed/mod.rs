@@ -429,12 +429,12 @@ mod tests {
     #[rstest]
     #[case::script_as_first_argument(
         &["1d", "file1.txt"],
-        vec![ScriptValue::StringVal("1d".to_string())],
+        vec![ScriptValue::StringVal(b"1d".to_vec())],
         &["file1.txt"]
     )]
     #[case::expression_argument(
         &["-e", "s/foo/bar/", "file1.txt"],
-        vec![ScriptValue::StringVal("s/foo/bar/".to_string())],
+        vec![ScriptValue::StringVal(b"s/foo/bar/".to_vec())],
         &["file1.txt"]
     )]
     #[case::script_file_argument(
@@ -444,23 +444,23 @@ mod tests {
     )]
     #[case::multiple_files(
         &["-e", "s/foo/bar/", "file1.txt", "file2.txt"],
-        vec![ScriptValue::StringVal("s/foo/bar/".to_string())],
+        vec![ScriptValue::StringVal(b"s/foo/bar/".to_vec())],
         &["file1.txt", "file2.txt"]
     )]
     #[case::multiple_files_script(
         &["s/foo/bar/", "file1.txt", "file2.txt"],
-        vec![ScriptValue::StringVal("s/foo/bar/".to_string())],
+        vec![ScriptValue::StringVal(b"s/foo/bar/".to_vec())],
         &["file1.txt", "file2.txt"]
     )]
     // Stdin should be used when no files are given.
     #[case::stdin_when_no_files(
         &["-e", "s/foo/bar/"],
-        vec![ScriptValue::StringVal("s/foo/bar/".to_string())],
+        vec![ScriptValue::StringVal(b"s/foo/bar/".to_vec())],
         &["-"]
     )]
     #[case::stdin_when_no_files_script(
         &["s/foo/bar/"],
-        vec![ScriptValue::StringVal("s/foo/bar/".to_string())],
+        vec![ScriptValue::StringVal(b"s/foo/bar/".to_vec())],
         &["-"]
     )]
     fn test_get_scripts_files(
@@ -485,12 +485,12 @@ mod tests {
         let raw_script = OsString::from_vec(b"s/\xCE/X/".to_vec());
         let matches = parse_args([OsString::from("sed"), raw_script.clone()]).unwrap();
         let (scripts, _) = get_scripts_files(&matches).unwrap();
-        assert_eq!(scripts, vec![ScriptValue::BytesVal(b"s/\xCE/X/".to_vec())]);
+        assert_eq!(scripts, vec![ScriptValue::StringVal(b"s/\xCE/X/".to_vec())]);
 
         let matches =
             parse_args([OsString::from("sed"), OsString::from("-e"), raw_script]).unwrap();
         let (scripts, _) = get_scripts_files(&matches).unwrap();
-        assert_eq!(scripts, vec![ScriptValue::BytesVal(b"s/\xCE/X/".to_vec())]);
+        assert_eq!(scripts, vec![ScriptValue::StringVal(b"s/\xCE/X/".to_vec())]);
     }
 
     // build_context
