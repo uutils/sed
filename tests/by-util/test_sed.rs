@@ -846,6 +846,7 @@ fn test_unmatched_close_paren_is_rejected(#[case] args: &[&str]) {
     new_ucmd!()
         .args(args)
         .pipe_in("a)\n")
+        .ignore_stdin_write_error()
         .fails()
         .code_is(1)
         .stderr_contains("unopened group");
@@ -3431,6 +3432,7 @@ fn in_place_edit_without_files_is_an_error() {
     new_ucmd!()
         .args(&["-n", "-i", "-e", "p"])
         .pipe_in("a\n")
+        .ignore_stdin_write_error()
         .fails()
         .code_is(1)
         .stderr_only("sed: no input files\n");
