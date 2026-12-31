@@ -334,6 +334,14 @@ fn get_scripts_files(matches: &ArgMatches) -> UResult<(Vec<ScriptValue>, Vec<Pat
 pub fn character_mode_for_locale(locale: &str) -> UResult<CharacterMode> {
     if locale == "C" || locale == "POSIX" {
         Ok(CharacterMode::Byte)
+    } else if locale.eq_ignore_ascii_case("UTF-8") {
+        // Bare UTF-8 is a legitimate locale in macOS.
+        // Other systems usually lack it, so GNU sed falls back to bytes there.
+        if cfg!(target_os = "macos") {
+            Ok(CharacterMode::Utf8)
+        } else {
+            Ok(CharacterMode::Byte)
+        }
     } else if locale.eq_ignore_ascii_case("C.UTF-8")
         || locale.to_ascii_lowercase().ends_with(".utf-8")
         || locale.to_ascii_lowercase().ends_with(".utf8")
@@ -627,6 +635,18 @@ mod tests {
     #[case::dot_utf8_locale_selects_utf8_mode("en_US.UTF-8", CharacterMode::Utf8)]
     #[case::dot_utf8_locale_is_case_insensitive("el_GR.utf8", CharacterMode::Utf8)]
     fn test_character_mode_for_locale(#[case] locale: &str, #[case] expected: CharacterMode) {
+        assert_eq!(character_mode_for_locale(locale).unwrap(), expected);
+    }
+
+    #[rstest]
+    #[case::upper_case("UTF-8")]
+    #[case::lower_case("utf-8")]
+    fn bare_utf8_locale_selects_utf8_mode_only_on_macos(#[case] locale: &str) {
+        let expected = if cfg!(target_os = "macos") {
+            CharacterMode::Utf8
+        } else {
+            CharacterMode::Byte
+        };
         assert_eq!(character_mode_for_locale(locale).unwrap(), expected);
     }
 
