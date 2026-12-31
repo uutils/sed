@@ -963,111 +963,106 @@ pub fn compile_replacement(
     let delimiter = line.current();
     line.advance();
 
-    loop {
-        while !line.eol() {
-            match line.current() {
-                '\\' => {
-                    line.advance();
+    while !line.eol() {
+        match line.current() {
+            '\\' => {
+                line.advance();
 
-                    // Line input_action
-                    if line.eol() {
-                        if let Some(next_line) = lines.next_line()? {
-                            literal.push(b'\n');
-                            *line = ScriptCharProvider::new(next_line);
-                            continue;
-                        }
-                        return compilation_error(
-                            lines,
-                            line,
-                            "unterminated substitute replacement (unexpected EOF)",
-                        );
+                // Line input_action
+                if line.eol() {
+                    if let Some(next_line) = lines.next_line()? {
+                        literal.push(b'\n');
+                        *line = ScriptCharProvider::new(next_line);
+                        continue;
                     }
-
-                    match line.current() {
-                        // \0 - \9, unless the digit is the delimiter
-                        c @ '0'..='9' if c != delimiter => {
-                            let ref_num = c.to_digit(10).unwrap();
-
-                            if !literal.is_empty() {
-                                parts.push(ReplacementPart::Literal(std::mem::take(&mut literal)));
-                            }
-                            if ref_num == 0 {
-                                parts.push(ReplacementPart::WholeMatch);
-                            } else {
-                                if max_group.as_ref().is_none_or(|(n, _)| ref_num > *n) {
-                                    // Point at the backslash, one byte back.
-                                    let mut location = ScriptLocation::at_position(lines, line);
-                                    location.column_number -= 1;
-                                    max_group = Some((ref_num, location));
-                                }
-                                parts.push(ReplacementPart::Group(ref_num));
-                            }
-                            line.advance();
-                        }
-
-                        // Literal \ and &
-                        '\\' | '&' => {
-                            literal.push(line.current_byte());
-                            line.advance();
-                        }
-
-                        // Literal delimiter
-                        v if v == delimiter => {
-                            literal.push(line.current_byte());
-                            line.advance();
-                        }
-
-                        // other escape sequences
-                        _ => {
-                            if let Some(decoded) = parse_char_escape(lines, line)? {
-                                push_script_char(&mut literal, decoded, character_mode);
-                            } else {
-                                literal.push(line.current_byte());
-                                line.advance();
-                            }
-                        }
-                    }
-                }
-
-                '&' => {
-                    if !literal.is_empty() {
-                        parts.push(ReplacementPart::Literal(std::mem::take(&mut literal)));
-                    }
-                    parts.push(ReplacementPart::WholeMatch);
-                    line.advance();
-                }
-
-                '\n' => {
                     return compilation_error(
                         lines,
                         line,
-                        "unescaped newline inside substitute replacement",
+                        "unterminated substitute replacement (unexpected EOF)",
                     );
                 }
 
-                c if c == delimiter => {
-                    line.advance(); // skip closing delimiter
-                    if !literal.is_empty() {
-                        parts.push(ReplacementPart::Literal(literal));
-                    }
-                    let mut template = ReplacementTemplate::new(parts);
-                    template.max_group_location = max_group.map(|(_, location)| location);
-                    return Ok(template);
-                }
+                match line.current() {
+                    // \0 - \9, unless the digit is the delimiter
+                    c @ '0'..='9' if c != delimiter => {
+                        let ref_num = c.to_digit(10).unwrap();
 
-                _ => {
-                    literal.push(line.current_byte());
-                    line.advance();
+                        if !literal.is_empty() {
+                            parts.push(ReplacementPart::Literal(std::mem::take(&mut literal)));
+                        }
+                        if ref_num == 0 {
+                            parts.push(ReplacementPart::WholeMatch);
+                        } else {
+                            if max_group.as_ref().is_none_or(|(n, _)| ref_num > *n) {
+                                // Point at the backslash, one byte back.
+                                let mut location = ScriptLocation::at_position(lines, line);
+                                location.column_number -= 1;
+                                max_group = Some((ref_num, location));
+                            }
+                            parts.push(ReplacementPart::Group(ref_num));
+                        }
+                        line.advance();
+                    }
+
+                    // Literal \ and &
+                    '\\' | '&' => {
+                        literal.push(line.current_byte());
+                        line.advance();
+                    }
+
+                    // Literal delimiter
+                    v if v == delimiter => {
+                        literal.push(line.current_byte());
+                        line.advance();
+                    }
+
+                    // other escape sequences
+                    _ => {
+                        if let Some(decoded) = parse_char_escape(lines, line)? {
+                            push_script_char(&mut literal, decoded, character_mode);
+                        } else {
+                            literal.push(line.current_byte());
+                            line.advance();
+                        }
+                    }
                 }
             }
-        }
 
-        // Fetch next line for continued replacement string
-        if let Some(next_line) = lines.next_line()? {
-            *line = ScriptCharProvider::new(next_line);
-        } else {
-            return compilation_error(lines, line, "unterminated substitute replacement");
+            '&' => {
+                if !literal.is_empty() {
+                    parts.push(ReplacementPart::Literal(std::mem::take(&mut literal)));
+                }
+                parts.push(ReplacementPart::WholeMatch);
+                line.advance();
+            }
+
+            c if c == delimiter => {
+                line.advance(); // skip closing delimiter
+                if !literal.is_empty() {
+                    parts.push(ReplacementPart::Literal(literal));
+                }
+                let mut template = ReplacementTemplate::new(parts);
+                template.max_group_location = max_group.map(|(_, location)| location);
+                return Ok(template);
+            }
+
+            _ => {
+                literal.push(line.current_byte());
+                line.advance();
+            }
         }
+    }
+
+    // The line ended without a backslash to continue it. Create the error
+    // before reading on, so that it points at this line.
+    let unescaped_newline = compilation_error(
+        lines,
+        line,
+        "unescaped newline inside substitute replacement",
+    );
+    match lines.next_line()? {
+        Some(_) => unescaped_newline,
+        None => compilation_error(lines, line, "unterminated substitute replacement"),
     }
 }
 
@@ -2659,7 +2654,6 @@ mod tests {
 
     #[rstest]
     #[case::eof_after_backslash(r"/abc\", "unterminated substitute replacement (unexpected EOF)")]
-    #[case::unescaped_newline("/abc\n/", "unescaped newline inside substitute replacement")]
     #[case::unterminated("/abc", "unterminated substitute replacement")]
     fn test_compile_replacement_error(#[case] script: &str, #[case] expected: &str) {
         let (mut lines, mut chars) = make_providers(script);

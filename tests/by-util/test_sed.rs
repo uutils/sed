@@ -1294,6 +1294,20 @@ fn test_subst_repeated_p_flag_rejected(#[case] script: &str) {
         .stderr_contains("multiple `p' options to `s' command");
 }
 
+#[rstest]
+#[case::plain(&["s/1/a\nb/"])]
+#[case::after_escaped_backslash(&["s/1/a\\\\\nb/"])]
+#[case::after_escaped_newline(&["s/1/a\\\nb\nc/"])]
+#[case::empty_line(&["s/1/a\\\n\nb/"])]
+#[case::between_expressions(&["-e", "s/1/a", "-e", "b/"])]
+fn test_subst_unescaped_newline_in_replacement_rejected(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .fails()
+        .code_is(1)
+        .stderr_contains("unescaped newline inside substitute replacement");
+}
+
 #[test]
 fn test_subst_e_flag_rejected_with_posix() {
     // e flag is rejected at compile time if --posix or --sandbox is provided.
