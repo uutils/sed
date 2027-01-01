@@ -585,9 +585,9 @@ struct MmapOutput {
 /// Abstraction for outputting data, potentially from the mmapped file
 /// Outputs from mmapped data are coalesced and written via the Linux
 /// copy_file_range(2) system call without any copying, if possible
-/// and worthwhile.  As a fallback write(2) is used, which requires
-/// the OS to copy data from the mmapped region to the output file
-/// page cache.
+/// and worthwhile.  For stdout and as a fallback write(2) is used,
+/// which requires the OS to copy data from the mmapped region to the
+/// output file page cache.
 /// All other output is buffered and writen via BufWriter.
 pub struct OutputBuffer {
     out: BufWriter<Box<dyn OutputWrite + 'static>>, // Where to write
@@ -834,7 +834,13 @@ impl OutputBuffer {
                 {
                     self.low_level_flushes += 1;
                 }
-                if chunk.in_fast_copy.is_regular && self.fast_copy.is_regular {
+                // Other programs may share stdout (`{ sed 1d f & cmd; } >log`).
+                // Unlike write(2), copy_file_range(2) doesn't lock the file
+                // position, so output would get lost.
+                if chunk.in_fast_copy.is_regular
+                    && self.fast_copy.is_regular
+                    && self.fast_copy.fd != libc::STDOUT_FILENO
+                {
                     portable_copy_file_range(
                         chunk.out_ptr,
                         chunk.in_fast_copy.as_fd(),
@@ -1007,7 +1013,10 @@ fn reliable_copy_file_range(
             }
             Err(err) => {
                 return match err.raw_os_error() {
-                    Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP) | Some(libc::EXDEV) => {
+                    // EPERM comes from seccomp filters.
+                    Some(
+                        libc::ENOSYS | libc::EOPNOTSUPP | libc::EXDEV | libc::EPERM | libc::EINVAL,
+                    ) if pending == len => {
                         // Fallback to write(2).
                         reliable_write(out_fd.as_raw_fd(), in_ptr, pending)
                     }
@@ -1067,7 +1076,7 @@ fn aligned_copy_file_range(
 
     // Copy aligned blocks.
     let aligned_len = pending - (pending % block_size);
-    let _ = reliable_copy_file_range(in_ptr, in_fd, in_off, out_fd, aligned_len);
+    reliable_copy_file_range(in_ptr, in_fd, in_off, out_fd, aligned_len)?;
     pending -= aligned_len;
 
     // Copy tail if needed.
@@ -1842,6 +1851,24 @@ mod tests {
         let mut buf = Vec::new();
         outfile.read_to_end(&mut buf).unwrap();
         assert_eq!(buf, expected);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn test_reliable_copy_file_range_falls_back_to_write() {
+        let mut file = tempfile().unwrap();
+        file.write_all(b"old contents").unwrap();
+        file.rewind().unwrap();
+
+        // The kernel refuses overlapping ranges of one file with EINVAL.
+        let data = b"new contents";
+        let fd = file.as_fd();
+        reliable_copy_file_range(data.as_ptr(), fd, 0, fd, data.len()).unwrap();
+
+        file.rewind().unwrap();
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, data);
     }
 
     ///////////////////////////////

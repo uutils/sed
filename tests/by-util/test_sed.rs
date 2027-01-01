@@ -201,6 +201,36 @@ fn test_delete_file(
         .no_stdout();
 }
 
+/// Nothing gets lost when another program writes to the same open file,
+/// as in `{ sed /del/d in & cmd; } >out`.
+#[cfg(unix)]
+#[test]
+fn test_stdout_shared_with_another_writer() {
+    let scene = TestScenario::new(util_name!());
+    let line = "x".repeat(50_000);
+    scene
+        .fixtures
+        .write("in", &format!("{line}\ndel\n").repeat(200));
+    let mut out = scene.fixtures.make_file("out");
+
+    let mut child = scene
+        .ucmd()
+        .args(&["/del/d", "in"])
+        .set_stdout(out.try_clone().unwrap())
+        .run_no_wait();
+    let mut other = 0;
+    // The limit is for a sed that hangs.
+    while other < 1_000_000 && child.is_alive() {
+        out.write_all(b"other\n").unwrap();
+        other += 1;
+    }
+    child.wait().unwrap().success();
+
+    let output = scene.fixtures.read("out");
+    assert_eq!(output.matches(&line).count(), 200);
+    assert_eq!(output.matches("other\n").count(), other);
+}
+
 #[rstest]
 #[cfg(unix)]
 fn test_special_file(
@@ -220,6 +250,32 @@ fn test_special_file(
         .args(&["-e", "", fixture])
         .set_stdout(devnull)
         .succeeds();
+}
+
+/// copy_file_range(2) refuses an output opened in append mode.
+#[cfg(unix)]
+#[rstest]
+#[case::whole_input("")]
+#[case::without_first_line("1d")]
+fn test_append_large_file(#[case] script: &str) {
+    let scene = TestScenario::new(util_name!());
+    let lines = "one\ntwo\nthree\n".repeat(500);
+    scene.fixtures.write("in", &lines);
+    scene.fixtures.write("out", "old\n");
+    let output = fs::OpenOptions::new()
+        .append(true)
+        .open(scene.fixtures.plus("out"))
+        .unwrap();
+
+    scene
+        .ucmd()
+        .args(&[script, "in"])
+        .set_stdout(output)
+        .succeeds()
+        .no_stderr();
+
+    let expected = if script == "1d" { &lines[4..] } else { &lines };
+    assert_eq!(scene.fixtures.read("out"), format!("old\n{expected}"));
 }
 
 /// Run sed with `args` and check that its output matches `output/<fixture>`.
@@ -3456,6 +3512,29 @@ fn in_place_edit_read_only_file() -> std::io::Result<()> {
     assert_eq!(mode, 0o444);
     assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
     Ok(())
+}
+
+/// A failed write leaves the original as it was, and no temporary file.
+#[cfg(unix)]
+#[test]
+fn in_place_edit_write_failure() {
+    let scene = TestScenario::new(util_name!());
+    let original = "0123456\n".repeat(2048);
+    scene.fixtures.mkdir("dir");
+    scene.fixtures.write("dir/file", &original);
+
+    scene
+        .cmd("sh")
+        .args(&["-c", "trap '' XFSZ; ulimit -f 4; exec \"$@\"", "sh"])
+        .arg(&scene.bin_path)
+        .args(&["-i", "s/x/y/", "dir/file"])
+        // The size limit would also cut off a coverage profile.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .fails()
+        .stderr_contains("File too large");
+
+    assert_eq!(scene.fixtures.read("dir/file"), original);
+    assert_eq!(fs::read_dir(scene.fixtures.plus("dir")).unwrap().count(), 1);
 }
 
 // `sed -i SCRIPT FILE`: the argument after `-i` is the script, not a suffix.
