@@ -1096,6 +1096,41 @@ fn subst_word() {
         .stdout_is_fixture_bytes("output/subst_word");
 }
 
+/// Named character classes cover non-ASCII characters in a UTF-8 locale.
+#[rstest]
+#[case::alpha("s/[[:alpha:]]/X/g", "X X X X « 1\n")]
+#[case::alnum("s/[[:alnum:]]/X/g", "X X X X « X\n")]
+#[case::negated("s/[^[:alnum:]]//g", "éÉñ日1\n")]
+#[case::lower("s/[[:lower:]]/X/g", "X É X 日 « 1\n")]
+#[case::upper("s/[[:upper:]]/X/g", "é X ñ 日 « 1\n")]
+#[case::upper_ignoring_case("s/[[:upper:]]/X/Ig", "X X X 日 « 1\n")]
+#[case::punct("s/[[:punct:]]/X/g", "é É ñ 日 X 1\n")]
+#[case::with_other_members("s/[«[:digit:][:upper:]]/X/g", "é X ñ 日 X X\n")]
+#[case::interval(r"s/\([[:alpha:]] \)\{3\}/X/", "X日 « 1\n")]
+#[case::back_reference(r"s/\([[:alpha:]]\)\( \)[[:alpha:]]\2/X/", "Xñ 日 « 1\n")]
+#[case::address("/^[[:alpha:]] [[:upper:]]/d", "")]
+fn test_character_class_in_utf8_locale(#[case] script: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .args(&["-e", script])
+        .pipe_in("é É ñ 日 « 1\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+/// Named character classes are limited to ASCII in the C locale.
+#[rstest]
+#[case::alpha("s/[[:alpha:]]/X/g", "é X\n")]
+#[case::negated("s/[^[:alpha:]]/X/g", "XXXa\n")]
+fn test_character_class_in_c_locale(#[case] script: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["-e", script])
+        .pipe_in("é a\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
 /// Match address back-references in byte mode (issue #543).
 #[test]
 fn address_backref_in_c_locale() {

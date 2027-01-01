@@ -19,6 +19,8 @@ use memchr::memmem;
 use regex::bytes::{
     CaptureMatches as ByteCaptureMatches, Captures as ByteCaptures, Regex as ByteRegex,
 };
+use regex::{Captures as StrCaptures, Regex as StrRegex};
+use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
 use uucore::error::{UResult, USimpleError};
 
@@ -38,6 +40,44 @@ fn byte_regex_pattern(pattern: &[u8]) -> String {
         }
     }
     out
+}
+
+/// Return the Unicode equivalent of a named POSIX character class, or None
+/// for the classes that hold only ASCII characters in every locale.
+/// As GNU sed does on Linux, treat the no-break spaces as `punct` rather than
+/// `space` or `blank`.
+fn unicode_class(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "alpha" => r"\p{Alphabetic}",
+        "alnum" => r"[\p{Alphabetic}\p{Nd}]",
+        "lower" => r"\p{Lowercase}",
+        "upper" => r"\p{Uppercase}",
+        "blank" => r"[\t\p{Zs}--[\x{A0}\x{2007}\x{202F}]]",
+        "space" => r"[\s--[\x{85}\x{A0}\x{2007}\x{202F}]]",
+        "cntrl" => r"[\p{Cc}\x{2028}\x{2029}]",
+        "print" => r"[^\p{Cc}\p{Cn}\x{2028}\x{2029}]",
+        "graph" => r"[[^\p{Cc}\p{Cn}\p{Z}]\x{A0}\x{2007}\x{202F}]",
+        "punct" => r"[[^\p{Cc}\p{Cn}\p{Z}\p{Alphabetic}\p{Nd}]\x{A0}\x{2007}\x{202F}]",
+        _ => return None,
+    })
+}
+
+/// Replace named character classes with their Unicode equivalents, because
+/// the regex engines limit `[:alpha:]` and the others to ASCII.
+fn expand_character_classes(pattern: &str) -> Cow<'_, str> {
+    // Matching escapes too skips the `\[` that is a literal bracket.
+    static ESCAPE_OR_CLASS: LazyLock<StrRegex> =
+        LazyLock::new(|| StrRegex::new(r"(?s)\\.|\[:([a-z]+):\]").unwrap());
+
+    if !pattern.contains("[:") {
+        return Cow::Borrowed(pattern);
+    }
+    ESCAPE_OR_CLASS.replace_all(pattern, |caps: &StrCaptures| {
+        caps.get(1)
+            .and_then(|name| unicode_class(name.as_str()))
+            .unwrap_or(&caps[0])
+            .to_owned()
+    })
 }
 
 /// REs requiring the fancy_regex capabilities rather than the
@@ -275,7 +315,7 @@ impl Regex {
             }
             let pattern =
                 std::str::from_utf8(pattern).map_err(|e| USimpleError::new(2, e.to_string()))?;
-            let pattern = &ensure_dotall(pattern);
+            let pattern = &ensure_dotall(&expand_character_classes(pattern));
             Ok(Self::Fancy(
                 FancyRegex::new(pattern).map_err(|e| USimpleError::new(2, e.to_string()))?,
             ))
@@ -292,7 +332,7 @@ impl Regex {
             } else {
                 let pattern = std::str::from_utf8(pattern)
                     .map_err(|e| USimpleError::new(2, e.to_string()))?;
-                let pattern = &ensure_dotall(pattern);
+                let pattern = &ensure_dotall(&expand_character_classes(pattern));
                 Ok(Self::Byte(
                     ByteRegex::new(pattern).map_err(|e| USimpleError::new(2, e.to_string()))?,
                 ))
@@ -629,6 +669,52 @@ mod tests {
     #[case::invalid_utf8(b"\xC2\xE7\xCF\xC2", false)]
     fn test_needs_re(#[case] pat: &[u8], #[case] expected: bool) {
         assert_eq!(NEEDS_RE.is_match(pat), expected, "NEEDS_RE on {pat:?}");
+    }
+
+    // expand_character_classes
+    #[rstest]
+    #[case::class("[[:alpha:]]", r"[\p{Alphabetic}]")]
+    #[case::negated_with_members("[^_[:upper:]-]", r"[^_\p{Uppercase}-]")]
+    #[case::ascii_only_class("[[:digit:]]", "[[:digit:]]")]
+    #[case::literal_bracket(r"\[:alpha:]", r"\[:alpha:]")]
+    #[case::class_after_backslash(r"[\\[:alpha:]]", r"[\\\p{Alphabetic}]")]
+    fn test_expand_character_classes(#[case] pattern: &str, #[case] expected: &str) {
+        assert_eq!(expand_character_classes(pattern), expected);
+    }
+
+    #[rstest]
+    #[case::alpha("alpha", "aé日", "1«\u{a0}")]
+    #[case::alnum("alnum", "aé日1٣", "«_")]
+    #[case::lower("lower", "aé", "AÉ日")]
+    #[case::upper("upper", "AÉ", "aé日")]
+    #[case::digit("digit", "09", "٣a")]
+    #[case::xdigit("xdigit", "09afAF", "gé٣")]
+    #[case::blank("blank", " \t\u{3000}", "\r\u{a0}\u{2028}")]
+    #[case::space("space", " \t\r\u{3000}\u{2028}", "\u{a0}\u{202f}a")]
+    #[case::cntrl("cntrl", "\0\x1f\x7f\u{85}\u{2028}", " a")]
+    #[case::punct("punct", "!$_«€\u{a0}", "aé1 \t\u{3000}")]
+    #[case::graph("graph", "a!é«\u{a0}", " \t\0\u{3000}\u{2028}")]
+    #[case::print("print", "a!é« \u{3000}", "\t\0\u{2028}")]
+    fn test_character_class_members(
+        #[case] name: &str,
+        #[case] members: &str,
+        #[case] others: &str,
+    ) {
+        // The back-reference selects the fancy engine.
+        for suffix in ["", r"(x?)\1"] {
+            let pattern = format!("^[[:{name}:]]{suffix}$");
+            let re = Regex::new(&pattern, CharacterMode::Utf8).unwrap();
+            for (text, expected) in [(members, true), (others, false)] {
+                for c in text.chars() {
+                    let mut chunk = IOChunk::new_from_str(&c.to_string());
+                    assert_eq!(
+                        re.is_match(&mut chunk).unwrap(),
+                        expected,
+                        "{pattern} {c:?}"
+                    );
+                }
+            }
+        }
     }
 
     // Regex::new
