@@ -4755,6 +4755,12 @@ fn test_posix_n_on_last_line_quits_without_printing() {
         .pipe_in("a\nb\nc\n")
         .succeeds()
         .stdout_is("a,b\n");
+    new_ucmd!()
+        .env("POSIXLY_CORRECT", "1")
+        .arg("N;s/\\n/,/")
+        .pipe_in("a\nb\nc\n")
+        .succeeds()
+        .stdout_is("a,b\n");
 }
 
 #[test]
@@ -4764,6 +4770,12 @@ fn test_posix_n_on_last_line_of_each_separate_file() {
     scene
         .ucmd()
         .args(&["--posix", "-s", "N;s/\\n/,/", "f", "f"])
+        .succeeds()
+        .stdout_is("a,b\na,b\n");
+    scene
+        .ucmd()
+        .env("POSIXLY_CORRECT", "1")
+        .args(&["-s", "N;s/\\n/,/", "f", "f"])
         .succeeds()
         .stdout_is("a,b\na,b\n");
 }

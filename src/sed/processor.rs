@@ -1015,6 +1015,7 @@ fn process_file(
         } = action.next_line
         && !context.quiet
         && !context.posix
+        && !context.posixly_correct
     {
         output.write_line(&pending, has_newline)?;
         if context.unbuffered {
@@ -1076,6 +1077,7 @@ pub fn process_all_files(
             && !context.separate
             && !context.quiet
             && !context.posix
+            && !context.posixly_correct
             && let Some(action) = context.input_action.take()
             && let NextLine::Append {
                 contents: pending,

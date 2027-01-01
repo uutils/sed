@@ -35,6 +35,7 @@ pub struct ProcessingContext {
     pub length: usize,
     pub quiet: bool,
     pub posix: bool,
+    pub posixly_correct: bool,
     pub separate: bool,
     pub sandbox: bool,
     pub unbuffered: bool,
