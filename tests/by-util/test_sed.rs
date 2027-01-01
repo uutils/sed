@@ -105,6 +105,17 @@ fn test_e_script_ok() {
     new_ucmd!().args(&["-e", "l"]).succeeds();
 }
 
+#[rstest]
+#[case::separate_flag(&["-n", "-e="])]
+#[case::cluster(&["-ne="])]
+fn test_e_script_attached_equals(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a\nb\n")
+        .succeeds()
+        .stdout_only("1\n2\n");
+}
+
 #[test]
 fn test_f_script_ok() {
     new_ucmd!()

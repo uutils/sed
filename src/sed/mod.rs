@@ -66,7 +66,8 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> clap::error::Result<A
 
 /// Rewrite GNU's `-iSUFFIX`, which clap cannot parse, as `--in-place=SUFFIX`,
 /// splitting it from flags clustered before it: `-ni.bak` becomes
-/// `-n --in-place=.bak`. The values of other options are left as they are.
+/// `-n --in-place=.bak`. The values of other options are left as they are,
+/// but a `=` at their start is doubled, because clap drops the first one.
 fn gnu_in_place_args(cmd: &Command, args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     let mut args = args.into_iter();
     // The program name.
@@ -91,6 +92,9 @@ fn gnu_in_place_args(cmd: &Command, args: impl IntoIterator<Item = OsString>) ->
                 }
                 out.push(format!("--in-place={}", &arg[pos + 1..]).into());
             }
+            OptionKind::EqualsValue(pos) => {
+                out.push(format!("{}={}", &arg[..pos], &arg[pos..]).into());
+            }
             OptionKind::ValueFollows => {
                 out.push(arg.into());
                 // Keep the value as is, even if it looks like `-iSUFFIX`.
@@ -106,6 +110,8 @@ fn gnu_in_place_args(cmd: &Command, args: impl IntoIterator<Item = OsString>) ->
 enum OptionKind {
     /// A cluster like `-ni.bak`, with the position of its `i`.
     InPlace(usize),
+    /// An attached value that starts with `=`, like `-e=`, with its position.
+    EqualsValue(usize),
     /// An option whose value is the next argument, like `-f FILE`.
     ValueFollows,
     Other,
@@ -140,7 +146,12 @@ fn option_kind(cmd: &Command, arg: &str) -> OptionKind {
         }
         if opt.get_action().takes_values() {
             // The rest of the cluster, or else the next argument, is the value.
-            return if attached {
+            let value = pos + c.len_utf8();
+            // GNU sed accepts `-l=20`, which would not parse as a number.
+            let keep_equals = opt.get_id() != "length" && cluster[value..].starts_with('=');
+            return if keep_equals {
+                OptionKind::EqualsValue(value + 1)
+            } else if attached {
                 OptionKind::Other
             } else {
                 OptionKind::ValueFollows
@@ -562,6 +573,9 @@ mod tests {
         &["-i.bak", "--", "-i.keep"],
         &["--in-place=.bak", "--", "-i.keep"]
     )]
+    // clap drops the first `=` of an attached value.
+    #[case::equals_value_of_e(&["-e="], &["-e=="])]
+    #[case::equals_value_of_clustered_e(&["-ne=p"], &["-ne==p"])]
     // Only the next argument is another option's value.
     #[case::after_short_option_value(&["-e", "p", "-i.bak"], &["-e", "p", "--in-place=.bak"])]
     #[case::after_long_option_with_value(
@@ -599,6 +613,7 @@ mod tests {
     #[case::value_of_f(&["-f", "-ifoo.sed", "file"])]
     #[case::value_of_clustered_f(&["-nf", "-ifoo.sed", "file"])]
     #[case::value_of_l(&["-l", "-i5"])]
+    #[case::attached_equals_of_l(&["-l=20"])]
     #[case::value_of_long_expression(&["--expression", "-i.bak"])]
     #[case::value_of_abbreviated_expression(&["--expr", "-i.bak"])]
     // Unknown options are left for clap to report.
