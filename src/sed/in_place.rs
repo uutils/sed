@@ -53,7 +53,7 @@ impl InPlace {
     /// The file may be a symbolic link, which will be processed according
     /// to the context specification.
     pub fn begin(&mut self, file_name: &Path) -> UResult<&mut OutputBuffer> {
-        let resolved = if self.follow_symlinks {
+        let resolved = if self.follow_symlinks && file_name != Path::new("-") {
             fs::canonicalize(file_name)
                 .map_err_context(|| format!("resolving symlink {}", file_name.quote()))?
         } else {
