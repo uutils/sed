@@ -1097,6 +1097,25 @@ fn subst_word() {
         .stdout_is_fixture_bytes("output/subst_word");
 }
 
+/// Accept the bare UTF-8 locale name that macOS terminals can set (issue #788).
+#[test]
+fn bare_utf8_locale() {
+    // é is one character in UTF-8 mode (macOS) and two in byte mode.
+    let expected = if cfg!(target_os = "macos") {
+        "X\n"
+    } else {
+        "XX\n"
+    };
+    new_ucmd!()
+        // The test framework sets LC_ALL, which would override LC_CTYPE.
+        .env("LC_ALL", "")
+        .env("LC_CTYPE", "UTF-8")
+        .args(&["s/./X/g"])
+        .pipe_in("é\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
 /// Match address back-references in byte mode (issue #543).
 #[test]
 fn address_backref_in_c_locale() {
