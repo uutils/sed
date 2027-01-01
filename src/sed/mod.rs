@@ -330,7 +330,9 @@ fn get_scripts_files(matches: &ArgMatches) -> UResult<(Vec<ScriptValue>, Vec<Pat
 ///
 /// The mode is determined from the first non-empty of LC_ALL, LC_CTYPE, and
 /// LANG. The C and POSIX locales select byte mode. UTF-8 locales (including
-/// C.UTF-8) select UTF-8 mode. All other locales result in an error.
+/// C.UTF-8) select UTF-8 mode. A bare UTF-8, with no language or country,
+/// does so only on macOS, and selects byte mode elsewhere. All other locales
+/// result in an error.
 pub fn character_mode_for_locale(locale: &str) -> UResult<CharacterMode> {
     if locale == "C" || locale == "POSIX" {
         Ok(CharacterMode::Byte)
