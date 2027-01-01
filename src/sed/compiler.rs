@@ -13,8 +13,8 @@ use crate::sed::command::{
     RegexMode, ReplacementPart, ReplacementTemplate, Substitution, Transliteration,
 };
 use crate::sed::delimited_parser::{
-    os_string_from_bytes, parse_char_escape, parse_regex_for_mode, parse_transliteration_for_mode,
-    push_script_char,
+    create_control_char, os_string_from_bytes, parse_char_escape, parse_regex_for_mode,
+    parse_transliteration_for_mode, push_script_char,
 };
 use crate::sed::error_handling::{ScriptLocation, compilation_error, semantic_error};
 use crate::sed::fast_regex::Regex;
@@ -1019,6 +1019,31 @@ pub fn compile_replacement(
 
                         // other escape sequences
                         _ => {
+                            if line.current() == 'c' {
+                                let rest = &line.get_line()[line.get_pos() + 1..];
+                                // GNU treats \c before the closing delimiter as a
+                                // literal backslash, and \c\<delimiter> as the
+                                // control character for the delimiter.
+                                if rest
+                                    .first()
+                                    .is_some_and(|&byte| char::from(byte) == delimiter)
+                                {
+                                    literal.push(b'\\');
+                                    line.advance();
+                                    continue;
+                                }
+                                if rest.len() >= 2
+                                    && rest[0] == b'\\'
+                                    && char::from(rest[1]) == delimiter
+                                    && let Some(decoded) = create_control_char(delimiter)
+                                {
+                                    push_script_char(&mut literal, decoded, character_mode);
+                                    line.advance();
+                                    line.advance();
+                                    line.advance();
+                                    continue;
+                                }
+                            }
                             if let Some(decoded) = parse_char_escape(lines, line)? {
                                 push_script_char(&mut literal, decoded, character_mode);
                             } else {
