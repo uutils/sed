@@ -193,13 +193,19 @@ fn write_to_file(
     in_place: bool,
     line: &[u8],
     newline: bool,
+    unbuffered: bool,
 ) -> UResult<()> {
     if in_place || !writer.borrow().is_stdout() {
-        return writer.borrow_mut().write_line_bytes(line, newline);
+        return writer
+            .borrow_mut()
+            .write_line_bytes(line, newline, unbuffered);
     }
     output.write_raw(line)?;
     if newline {
         output.write_raw(b"\n")?;
+    }
+    if unbuffered {
+        output.flush()?;
     }
     Ok(())
 }
@@ -444,6 +450,7 @@ fn substitute(
                 context.in_place,
                 pattern.as_bytes(),
                 pattern.is_newline_terminated(),
+                context.unbuffered_named_files,
             )?;
         }
         context.substitution_made = true;
@@ -936,6 +943,7 @@ fn process_file(
                         context.in_place,
                         pattern.as_bytes(),
                         pattern.is_newline_terminated(),
+                        context.unbuffered_named_files,
                     )?;
                 }
                 'W' => {
@@ -954,6 +962,7 @@ fn process_file(
                         context.in_place,
                         first_line,
                         !found_newline && pattern.is_newline_terminated(),
+                        context.unbuffered_named_files,
                     )?;
                 }
                 'x' => {
@@ -1104,6 +1113,31 @@ mod tests {
     use rstest::rstest;
     use std::io::{Read, Seek, SeekFrom};
     use tempfile::tempfile;
+
+    #[test]
+    fn test_terminal_output_does_not_flush_named_file_without_unbuffered_flag() {
+        let input = tempfile::NamedTempFile::new().unwrap();
+        let named = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(input.path(), b"a\n").unwrap();
+        let writer =
+            named_writer::NamedWriter::new(named.path().to_path_buf(), ScriptLocation::default())
+                .unwrap();
+        let command = Rc::new(RefCell::new(Command {
+            code: 'w',
+            data: CommandData::NamedWriter(writer),
+            ..Command::default()
+        }));
+        let mut output = OutputBuffer::new(Box::new(tempfile().unwrap()));
+        let mut reader = LineReader::open(&input.path().to_path_buf()).unwrap();
+        let mut context = ProcessingContext {
+            unbuffered: true, // Simulate the terminal-detected stdout setting.
+            quiet: true,
+            ..ProcessingContext::default()
+        };
+
+        process_file(Some(command), &mut reader, &mut output, &mut context).unwrap();
+        assert_eq!(std::fs::read(named.path()).unwrap(), b"");
+    }
 
     #[rstest]
     #[case::named_escape_newline(b'\n', r"\n")]
