@@ -3280,6 +3280,7 @@ fn list_default_wrap_width() {
 
 #[rstest]
 #[case::cli(&["-l", "5", "l"], "abcd\\\nefgh\\\nij$\n")]
+#[case::cli_long(&["--line-length=5", "l"], "abcd\\\nefgh\\\nij$\n")]
 #[case::command(&["-l", "5", "l 7"], "abcdef\\\nghij$\n")]
 #[case::cli_zero(&["-l", "0", "l"], "abcdefghij$\n")]
 #[case::command_zero(&["-l", "5", "l 0"], "abcdefghij$\n")]
