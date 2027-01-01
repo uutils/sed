@@ -516,6 +516,7 @@ fn compile_address(
                 regex_mode,
                 context.character_mode,
                 context.posix,
+                context.posixly_correct,
             )?;
             // Skip over delimiter
             line.advance();
@@ -1122,6 +1123,7 @@ fn compile_subst_command(
         regex_mode,
         context.character_mode,
         context.posix,
+        context.posixly_correct,
     )?;
     let mut subst = Box::new(Substitution::default());
 
@@ -1139,7 +1141,7 @@ fn compile_subst_command(
     )?
     .map(Rc::new);
 
-    subst.replacement.missing_groups_are_empty = context.posix;
+    subst.replacement.missing_groups_are_empty = context.posix || context.posixly_correct;
 
     // Catch invalid group references at compile time, if possible.
     // `compile_replacement` records a location for every `\N` it reads,

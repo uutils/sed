@@ -35,6 +35,7 @@ pub struct ProcessingContext {
     pub length: usize,
     pub quiet: bool,
     pub posix: bool,
+    pub posixly_correct: bool,
     pub separate: bool,
     pub sandbox: bool,
     pub unbuffered: bool,
@@ -143,8 +144,8 @@ pub struct ReplacementTemplate {
     pub max_group_number: usize, // Highest used group number (e.g. 8 for \8)
     /// Where the first reference to `max_group_number` appears in the script.
     pub max_group_location: Option<ScriptLocation>,
-    /// With `--posix`, like GNU sed, a reference to a group the RE lacks
-    /// expands to nothing instead of being an error.
+    /// With `--posix` or `POSIXLY_CORRECT`, like GNU sed, a reference to a
+    /// group the RE lacks expands to nothing instead of being an error.
     pub missing_groups_are_empty: bool,
 }
 

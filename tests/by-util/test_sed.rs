@@ -734,6 +734,24 @@ fn test_bracket_literal_open_bracket(#[values(r"s/[\[]/X/g", r"s/[[]/X/g")] scri
         .stdout_is("aXb\n");
 }
 
+#[rstest]
+#[case::bracket_escape(r"s/[\n]/X/g", "a\\n\n", "aXX\n")]
+#[case::missing_group(r"s/a/\1/", "aqr\n", "qr\n")]
+/// Unlike --posix, POSIXLY_CORRECT keeps the GNU extensions such as \+.
+#[case::extension_still_works(r"s/a\+/X/", "aab\n", "Xb\n")]
+fn test_posixly_correct_but_keeps_extensions(
+    #[case] script: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .env("POSIXLY_CORRECT", "1")
+        .args(&["-e", script])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
 // Inside a class the regex crate reads &&, ~~ and -- as set operations, but in a
 // bracket expression they are ordinary members, and so are a \ or [ written as
 // an escape.
@@ -4755,6 +4773,12 @@ fn test_posix_n_on_last_line_quits_without_printing() {
         .pipe_in("a\nb\nc\n")
         .succeeds()
         .stdout_is("a,b\n");
+    new_ucmd!()
+        .env("POSIXLY_CORRECT", "1")
+        .arg("N;s/\\n/,/")
+        .pipe_in("a\nb\nc\n")
+        .succeeds()
+        .stdout_is("a,b\n");
 }
 
 #[test]
@@ -4764,6 +4788,12 @@ fn test_posix_n_on_last_line_of_each_separate_file() {
     scene
         .ucmd()
         .args(&["--posix", "-s", "N;s/\\n/,/", "f", "f"])
+        .succeeds()
+        .stdout_is("a,b\na,b\n");
+    scene
+        .ucmd()
+        .env("POSIXLY_CORRECT", "1")
+        .args(&["-s", "N;s/\\n/,/", "f", "f"])
         .succeeds()
         .stdout_is("a,b\na,b\n");
 }
