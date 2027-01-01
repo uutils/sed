@@ -147,13 +147,12 @@ impl ReadLineCursor {
         }
         // O(1) check whether it ended in '\n'
         let has_newline = self.buffer.ends_with(b"\n");
-        // read_until stops short of a '\n' only at the end of input.
-        if !has_newline {
-            self.eof = true;
-        }
-        // strip it if you don’t want to expose it to the caller
         if has_newline {
+            // strip it if you don’t want to expose it to the caller
             self.buffer.pop();
+        } else {
+            // read_until stops short of a '\n' only at the end of input.
+            self.eof = true;
         }
         let line = std::mem::take(&mut self.buffer);
         Ok(Some((line, has_newline)))
