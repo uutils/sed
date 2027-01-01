@@ -4116,6 +4116,18 @@ fn test_step_match_zero_closes_range() {
         .stdout_is("1\n2\nX\n4\n5\n");
 }
 
+// The line right after a range can start the next one.
+#[rstest]
+#[case::relative_end("/a/,+1p", "a1\nb1\na2\nb2\na3\n")]
+#[case::line_end("/a/,2p", "a1\nb1\na2\na3\n")]
+fn test_range_restarts_right_after_it_ends(#[case] script: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-n", script])
+        .pipe_in("a1\nb1\na2\nb2\na3\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
 // The inner range is first evaluated on line 3, after its start line.
 #[rstest]
 #[case::end_after_start("3,6{ 1,4p }", "3\n4\n")]
