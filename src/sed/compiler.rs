@@ -266,6 +266,7 @@ fn compile_sequence(
         if !line.eol()
             && line.current() == '#'
             && lines.get_line_number() == 1
+            && lines.is_first_source()
             && line.get_pos() == 0
         {
             line.advance();
