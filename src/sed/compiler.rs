@@ -20,7 +20,7 @@ use crate::sed::error_handling::{ScriptLocation, compilation_error, semantic_err
 use crate::sed::fast_regex::Regex;
 use crate::sed::named_reader::NamedReader;
 use crate::sed::named_writer::NamedWriter;
-use crate::sed::script_char_provider::ScriptCharProvider;
+use crate::sed::script_char_provider::{ScriptCharProvider, utf8_multibyte_str};
 use crate::sed::script_line_provider::{ScriptLineProvider, ScriptValue};
 
 use std::cell::RefCell;
@@ -822,15 +822,15 @@ fn group_stacked_quantifiers(pattern: &[u8], character_mode: CharacterMode) -> V
                 result.push(c);
                 pos += 1;
             }
-            // The rest of a multi-byte UTF-8 character.
-            0x80..=0xbf if character_mode == CharacterMode::Utf8 => {
-                result.push(c);
-                pos += 1;
-            }
             _ => {
                 atom_start = Some(result.len());
-                result.push(c);
-                pos += 1;
+                let len = if character_mode == CharacterMode::Utf8 {
+                    utf8_multibyte_str(&pattern[pos..]).map_or(1, str::len)
+                } else {
+                    1
+                };
+                result.extend_from_slice(&pattern[pos..pos + len]);
+                pos += len;
             }
         }
     }
@@ -965,6 +965,12 @@ pub fn compile_replacement(
 
     loop {
         while !line.eol() {
+            if character_mode == CharacterMode::Utf8
+                && let Some(bytes) = line.next_utf8_multibyte()
+            {
+                literal.extend_from_slice(bytes);
+                continue;
+            }
             match line.current() {
                 '\\' => {
                     line.advance();
@@ -1021,6 +1027,10 @@ pub fn compile_replacement(
                         _ => {
                             if let Some(decoded) = parse_char_escape(lines, line)? {
                                 push_script_char(&mut literal, decoded, character_mode);
+                            } else if character_mode == CharacterMode::Utf8
+                                && let Some(bytes) = line.next_utf8_multibyte()
+                            {
+                                literal.extend_from_slice(bytes);
                             } else {
                                 literal.push(line.current_byte());
                                 line.advance();
@@ -1071,14 +1081,18 @@ pub fn compile_replacement(
     }
 }
 
-/// In UTF-8 mode, reject a delimiter that is not a single-byte character,
-/// including a byte that only starts a multibyte sequence.
+/// In UTF-8 mode, reject a delimiter byte that starts a multi-byte UTF-8
+/// sequence (`0xC2..=0xFD`); invalid lead bytes (`0x80..=0xC1`, `0xFE..=0xFF`)
+/// are treated as single-byte characters, matching GNU sed.
 fn reject_multibyte_delimiter(
     lines: &ScriptLineProvider,
     line: &ScriptCharProvider,
     character_mode: CharacterMode,
 ) -> UResult<()> {
-    if character_mode == CharacterMode::Utf8 && !line.eol() && !line.current_byte().is_ascii() {
+    if character_mode == CharacterMode::Utf8
+        && !line.eol()
+        && (0xC2..=0xFD).contains(&line.current_byte())
+    {
         return compilation_error(
             lines,
             line,
@@ -1195,11 +1209,11 @@ fn compile_trans_command(
             }
             Box::new(Transliteration::from_bytes(&source, &target))
         }
-        (ParsedTransliteration::Text(source), ParsedTransliteration::Text(target)) => {
-            if source.chars().count() != target.chars().count() {
+        (ParsedTransliteration::Units(source), ParsedTransliteration::Units(target)) => {
+            if source.len() != target.len() {
                 return compilation_error(lines, line, ERR_TRANSLITERATION_LENGTH);
             }
-            Box::new(Transliteration::from_strings(&source, &target))
+            Box::new(Transliteration::from_units(&source, &target))
         }
         _ => unreachable!("transliteration parser returned mixed modes"),
     };
@@ -1972,7 +1986,7 @@ mod tests {
     fn make_line_provider(lines: &[&str]) -> ScriptLineProvider {
         let input = lines
             .iter()
-            .map(|s| ScriptValue::StringVal((*s).to_string()))
+            .map(|s| ScriptValue::StringVal(s.as_bytes().to_vec()))
             .collect();
         ScriptLineProvider::new(input)
     }
@@ -2538,7 +2552,7 @@ mod tests {
     // compile
     #[test]
     fn test_compile_single_command() {
-        let scripts = vec![ScriptValue::StringVal("1q".to_string())];
+        let scripts = vec![ScriptValue::StringVal(b"1q".to_vec())];
         let mut opts = ProcessingContext::default();
 
         let result = compile(scripts, &mut opts).unwrap();
@@ -2558,7 +2572,7 @@ mod tests {
 
     #[test]
     fn test_compile_two_commands() {
-        let scripts = vec![ScriptValue::StringVal("l;q".to_string())];
+        let scripts = vec![ScriptValue::StringVal(b"l;q".to_vec())];
         let mut opts = ProcessingContext::default();
 
         let result = compile(scripts, &mut opts).unwrap();
@@ -2642,8 +2656,8 @@ mod tests {
     #[test]
     fn test_compile_replacement_line_continuation() {
         let script = vec![
-            ScriptValue::StringVal("/first line\\".to_string()),
-            ScriptValue::StringVal(" continued/".to_string()),
+            ScriptValue::StringVal(b"/first line\\".to_vec()),
+            ScriptValue::StringVal(b" continued/".to_vec()),
         ];
         let mut provider = ScriptLineProvider::new(script);
         let first_line = provider.next_line().unwrap().unwrap();

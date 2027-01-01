@@ -249,11 +249,19 @@ pub struct Substitution {
     pub write_file: Option<Rc<RefCell<NamedWriter>>>, // Writer to file if 'w' flag is used
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// One transliteration atom in UTF-8 mode: either a valid Unicode character
+/// or a single invalid UTF-8 byte.
+pub enum TransUnit {
+    Char(char),
+    Byte(u8),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 /// Result of parsing a transliteration string in byte or character mode.
 pub enum ParsedTransliteration {
     Bytes(Vec<u8>),
-    Text(String),
+    Units(Vec<TransUnit>),
 }
 
 /// The block of the first and most common Unicode characters:
@@ -265,8 +273,9 @@ const COMMON_UNICODE: usize = 2048;
 /// Transliteration command (y)
 pub struct Transliteration {
     byte_fast: [u8; 256],
-    unicode_fast: [char; COMMON_UNICODE],
-    unicode_slow: HashMap<char, char>,
+    unicode_fast: [TransUnit; COMMON_UNICODE],
+    unicode_slow: HashMap<char, TransUnit>,
+    invalid_bytes: [TransUnit; 128],
     pub(crate) is_byte_identity: bool,
 }
 
@@ -277,14 +286,19 @@ impl Default for Transliteration {
         for (slot, value) in fast.iter_mut().zip(0..=u8::MAX) {
             *slot = value;
         }
-        let mut unicode_fast = ['\0'; COMMON_UNICODE];
+        let mut unicode_fast = [TransUnit::Char('\0'); COMMON_UNICODE];
         for (slot, cp) in unicode_fast.iter_mut().zip(0u32..) {
-            *slot = char::from_u32(cp).unwrap_or('\0');
+            *slot = TransUnit::Char(char::from_u32(cp).unwrap_or('\0'));
+        }
+        let mut invalid_bytes = [TransUnit::Byte(0x80); 128];
+        for (slot, byte) in invalid_bytes.iter_mut().zip(0x80..=u8::MAX) {
+            *slot = TransUnit::Byte(byte);
         }
         Self {
             byte_fast: fast,
             unicode_fast,
             unicode_slow: HashMap::new(),
+            invalid_bytes,
             is_byte_identity: true,
         }
     }
@@ -300,6 +314,15 @@ impl Transliteration {
         result
     }
 
+    /// Create through UTF-8 / raw-byte unit mappings from `source` to `target`.
+    pub fn from_units(source: &[TransUnit], target: &[TransUnit]) -> Self {
+        let mut result = Self::default();
+        for (&from, &to) in source.iter().zip(target) {
+            result.insert_unit(from, to);
+        }
+        result
+    }
+
     /// Create through byte mappings from `source` to `target`.
     pub fn from_bytes(source: &[u8], target: &[u8]) -> Self {
         let mut result = Self::default();
@@ -311,26 +334,70 @@ impl Transliteration {
 
     /// Set a transliteration mapping from one character to another.
     fn insert(&mut self, from: char, to: char) {
-        let cp = from as usize;
-        if cp < COMMON_UNICODE {
-            self.unicode_fast[cp] = to;
-        } else {
-            self.unicode_slow.insert(from, to);
-        }
-        if from.is_ascii() && to.is_ascii() {
-            self.byte_fast[from as usize] = to as u8;
-        } else {
-            self.is_byte_identity = false;
+        self.insert_unit(TransUnit::Char(from), TransUnit::Char(to));
+    }
+
+    /// Set a transliteration mapping from one unit (character or raw byte) to another.
+    fn insert_unit(&mut self, from: TransUnit, to: TransUnit) {
+        match from {
+            TransUnit::Char(from_ch) => {
+                let cp = from_ch as usize;
+                if cp < COMMON_UNICODE {
+                    self.unicode_fast[cp] = to;
+                } else {
+                    self.unicode_slow.insert(from_ch, to);
+                }
+                match (from_ch.is_ascii(), to) {
+                    (true, TransUnit::Char(to_ch)) if to_ch.is_ascii() => {
+                        self.byte_fast[from_ch as usize] = to_ch as u8;
+                    }
+                    (true, TransUnit::Byte(to_b)) => {
+                        self.byte_fast[from_ch as usize] = to_b;
+                    }
+                    _ => {
+                        self.is_byte_identity = false;
+                    }
+                }
+            }
+            TransUnit::Byte(from_b) => {
+                if from_b >= 0x80 {
+                    self.invalid_bytes[usize::from(from_b - 0x80)] = to;
+                    self.is_byte_identity = false;
+                } else {
+                    self.insert_unit(TransUnit::Char(char::from(from_b)), to);
+                }
+            }
         }
     }
 
-    /// Look up a character transliteration.
-    pub fn lookup_char(&self, ch: char) -> char {
+    /// Look up a character transliteration, returning the mapped character or raw byte.
+    pub fn lookup_char_unit(&self, ch: char) -> TransUnit {
         let cp = ch as usize;
         if cp < COMMON_UNICODE {
             self.unicode_fast[cp]
         } else {
-            self.unicode_slow.get(&ch).copied().unwrap_or(ch)
+            self.unicode_slow
+                .get(&ch)
+                .copied()
+                .unwrap_or(TransUnit::Char(ch))
+        }
+    }
+
+    /// Look up an isolated invalid UTF-8 byte (`>= 0x80`).
+    pub fn lookup_invalid_byte(&self, byte: u8) -> TransUnit {
+        if byte >= 0x80 {
+            self.invalid_bytes[usize::from(byte - 0x80)]
+        } else {
+            TransUnit::Byte(byte)
+        }
+    }
+
+    /// Look up a character transliteration when only character mappings are used.
+    #[cfg(test)]
+    pub fn lookup_char(&self, ch: char) -> char {
+        match self.lookup_char_unit(ch) {
+            TransUnit::Char(c) => c,
+            TransUnit::Byte(b) => char::from(b),
         }
     }
 

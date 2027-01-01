@@ -19,11 +19,14 @@ use memchr::memmem;
 use regex::bytes::{
     CaptureMatches as ByteCaptureMatches, Captures as ByteCaptures, Regex as ByteRegex,
 };
-use std::sync::{Arc, LazyLock};
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::sync::{Arc, LazyLock, OnceLock};
 use uucore::error::{UResult, USimpleError};
 
 use crate::sed::command::CharacterMode;
 use crate::sed::fast_io::IOChunk;
+use crate::sed::script_char_provider::utf8_multibyte_str;
 
 /// Convert raw pattern bytes into a valid String pattern for regex::bytes.
 fn byte_regex_pattern(pattern: &[u8]) -> String {
@@ -32,12 +35,396 @@ fn byte_regex_pattern(pattern: &[u8]) -> String {
         if byte > 0x7F {
             // This might result in an invalid Unicode character
             // so encode it as a hex escape.
-            out.push_str(&format!(r"\x{byte:02X}"));
+            let _ = write!(out, r"\x{byte:02X}");
         } else {
             out.push(byte as char);
         }
     }
     out
+}
+
+/// Matches one valid UTF-8 scalar value encoded byte-for-byte as Latin-1 chars,
+/// including `\n` (sed's default dotall semantics).
+const UTF8_SCALAR_LATIN1_DOTALL: &str = "(?-i:(?:[\\x00-\\x7F]\
+|[\\u{00C2}-\\u{00DF}][\\u{0080}-\\u{00BF}]\
+|\\u{00E0}[\\u{00A0}-\\u{00BF}][\\u{0080}-\\u{00BF}]\
+|[\\u{00E1}-\\u{00EC}\\u{00EE}-\\u{00EF}][\\u{0080}-\\u{00BF}]{2}\
+|\\u{00ED}[\\u{0080}-\\u{009F}][\\u{0080}-\\u{00BF}]\
+|\\u{00F0}[\\u{0090}-\\u{00BF}][\\u{0080}-\\u{00BF}]{2}\
+|[\\u{00F1}-\\u{00F3}][\\u{0080}-\\u{00BF}]{3}\
+|\\u{00F4}[\\u{0080}-\\u{008F}][\\u{0080}-\\u{00BF}]{2}))";
+
+/// Matches one valid UTF-8 scalar value other than `\n` in Latin-1 encoding.
+const UTF8_SCALAR_LATIN1_NO_NL: &str = "(?-i:(?:[\\x00-\\x09\\x0B-\\x7F]\
+|[\\u{00C2}-\\u{00DF}][\\u{0080}-\\u{00BF}]\
+|\\u{00E0}[\\u{00A0}-\\u{00BF}][\\u{0080}-\\u{00BF}]\
+|[\\u{00E1}-\\u{00EC}\\u{00EE}-\\u{00EF}][\\u{0080}-\\u{00BF}]{2}\
+|\\u{00ED}[\\u{0080}-\\u{009F}][\\u{0080}-\\u{00BF}]\
+|\\u{00F0}[\\u{0090}-\\u{00BF}][\\u{0080}-\\u{00BF}]{2}\
+|[\\u{00F1}-\\u{00F3}][\\u{0080}-\\u{00BF}]{3}\
+|\\u{00F4}[\\u{0080}-\\u{008F}][\\u{0080}-\\u{00BF}]{2}))";
+
+/// Convert a UTF-8-mode regex pattern that may contain isolated invalid UTF-8
+/// bytes into a valid regex pattern string, matching invalid bytes outside
+/// bracket expressions via `(?-u:\xNN)` while keeping Unicode mode for valid
+/// characters. Also returns whether any raw invalid byte appeared outside
+/// bracket expressions (requiring byte-level handling for `fancy_regex`).
+fn utf8_byte_regex_pattern(pattern: &[u8]) -> (Cow<'_, str>, bool) {
+    if let Ok(text) = std::str::from_utf8(pattern) {
+        return (Cow::Borrowed(text), false);
+    }
+    let mut out = String::with_capacity(pattern.len());
+    let mut has_raw_bytes = false;
+    let mut pos = 0;
+    while pos < pattern.len() {
+        match pattern[pos] {
+            b'\\' => {
+                pos += 1;
+                if let Some(&next) = pattern.get(pos) {
+                    if next.is_ascii() {
+                        out.push('\\');
+                        out.push(char::from(next));
+                        pos += 1;
+                    } else if let Some(ch) = utf8_multibyte_str(&pattern[pos..]) {
+                        out.push_str(ch);
+                        pos += ch.len();
+                    } else {
+                        let _ = write!(out, r"(?-u:\x{next:02X})");
+                        has_raw_bytes = true;
+                        pos += 1;
+                    }
+                } else {
+                    out.push('\\');
+                }
+            }
+            b'[' => {
+                pos = append_utf8_bracket_class(pattern, pos, &mut out);
+            }
+            b if b.is_ascii() => {
+                out.push(char::from(b));
+                pos += 1;
+            }
+            b => {
+                if let Some(ch) = utf8_multibyte_str(&pattern[pos..]) {
+                    out.push_str(ch);
+                    pos += ch.len();
+                } else {
+                    let _ = write!(out, r"(?-u:\x{b:02X})");
+                    has_raw_bytes = true;
+                    pos += 1;
+                }
+            }
+        }
+    }
+    (Cow::Owned(out), has_raw_bytes)
+}
+
+/// Append raw bytes as a case-sensitive Latin-1 group so `fancy_regex` matches
+/// exact byte values even under `(?i)`.
+fn push_latin1_raw_bytes(bytes: &[u8], out: &mut String) {
+    out.push_str("(?-i:");
+    for &b in bytes {
+        let _ = write!(out, r"\u{{{:04X}}}", b);
+    }
+    out.push(')');
+}
+
+/// Return whether `pattern` begins with an inline flag group containing `m`.
+fn has_leading_multiline_flag(pattern: &[u8]) -> bool {
+    let Some(rest) = pattern.strip_prefix(b"(?") else {
+        return false;
+    };
+    let Some(close) = rest.iter().position(|&b| b == b')') else {
+        return false;
+    };
+    let flags = &rest[..close];
+    flags.iter().all(u8::is_ascii_alphabetic) && flags.contains(&b'm')
+}
+
+/// Translate a UTF-8-mode pattern containing back-references for matching
+/// against a Latin-1 (`u8 -> char`) encoded haystack in `fancy_regex`.
+fn utf8_latin1_fancy_pattern(pattern: &[u8]) -> String {
+    let dot_pattern = if has_leading_multiline_flag(pattern) {
+        UTF8_SCALAR_LATIN1_NO_NL
+    } else {
+        UTF8_SCALAR_LATIN1_DOTALL
+    };
+    let mut out = String::with_capacity(pattern.len());
+    let mut pos = 0;
+    while pos < pattern.len() {
+        match pattern[pos] {
+            b'\\' => {
+                pos += 1;
+                if let Some(&next) = pattern.get(pos) {
+                    if next.is_ascii() {
+                        out.push('\\');
+                        out.push(char::from(next));
+                        pos += 1;
+                    } else if let Some(ch) = utf8_multibyte_str(&pattern[pos..]) {
+                        push_latin1_raw_bytes(ch.as_bytes(), &mut out);
+                        pos += ch.len();
+                    } else {
+                        push_latin1_raw_bytes(&[next], &mut out);
+                        pos += 1;
+                    }
+                } else {
+                    out.push('\\');
+                }
+            }
+            b'[' => {
+                let mut class = String::new();
+                pos = append_utf8_bracket_class(pattern, pos, &mut class);
+                if class == r"[\s\S]" {
+                    out.push_str(UTF8_SCALAR_LATIN1_DOTALL);
+                } else if let Some(inner) = class
+                    .strip_prefix("[^")
+                    .and_then(|rest| rest.strip_suffix(']'))
+                    && inner.is_ascii()
+                {
+                    let _ = write!(out, "(?:(?![{inner}]){UTF8_SCALAR_LATIN1_DOTALL})");
+                } else {
+                    out.push_str(&class);
+                }
+            }
+            b'.' => {
+                out.push_str(dot_pattern);
+                pos += 1;
+            }
+            b if b.is_ascii() => {
+                out.push(char::from(b));
+                pos += 1;
+            }
+            b => {
+                if let Some(ch) = utf8_multibyte_str(&pattern[pos..]) {
+                    push_latin1_raw_bytes(ch.as_bytes(), &mut out);
+                    pos += ch.len();
+                } else {
+                    push_latin1_raw_bytes(&[b], &mut out);
+                    pos += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Encode raw haystack bytes 1:1 as Latin-1 scalar values (`U+0000..=U+00FF`).
+fn encode_bytes_as_latin1(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+/// Map a byte span inside a Latin-1-encoded `&str` back to original byte offsets.
+fn latin1_span(encoded: &str, start: usize, end: usize) -> (usize, usize) {
+    let byte_start = encoded[..start].chars().count();
+    let byte_end = byte_start + encoded[start..end].chars().count();
+    (byte_start, byte_end)
+}
+
+/// Extract capture spans from a Latin-1-encoded match into original haystack offsets.
+fn latin1_captures<'t>(
+    encoded: &str,
+    haystack: &'t [u8],
+    caps: &FancyCaptures<'_, str>,
+) -> Captures<'t> {
+    let groups = (0..caps.len())
+        .map(|i| {
+            caps.get(i)
+                .map(|m| latin1_span(encoded, m.start(), m.end()))
+        })
+        .collect();
+    Captures::RawBytes { haystack, groups }
+}
+
+/// Run a Latin-1-encoded `FancyRegex` across all non-overlapping matches.
+fn latin1_captures_iter<'t>(re: &FancyRegex, haystack: &'t [u8]) -> CaptureMatches<'t> {
+    let encoded = encode_bytes_as_latin1(haystack);
+    let mut results = Vec::new();
+    for item in re.captures_iter(encoded.as_str()) {
+        match item {
+            Ok(caps) => results.push(Ok(latin1_captures(&encoded, haystack, &caps))),
+            Err(e) => {
+                results.push(Err(USimpleError::new(
+                    2,
+                    format!("error retrieving RE captures: {e}"),
+                )));
+                break;
+            }
+        }
+    }
+    CaptureMatches::Boxed(Box::new(results.into_iter()))
+}
+
+/// Handle a single invalid UTF-8 byte inside a UTF-8 bracket expression.
+/// Preserves the byte's Latin-1 scalar value when it acts as a range endpoint,
+/// and drops it otherwise while clearing `can_start_range` so a following `-`
+/// cannot form a range with the preceding atom.
+fn push_invalid_class_byte(
+    byte: u8,
+    pattern: &[u8],
+    pos: usize,
+    body: &mut String,
+    has_member: &mut bool,
+    can_start_range: &mut bool,
+    pending_range: &mut bool,
+) {
+    let starts_range = !*pending_range
+        && pattern.get(pos + 1) == Some(&b'-')
+        && !matches!(pattern.get(pos + 2), None | Some(b']'));
+    if *pending_range || starts_range {
+        body.push(char::from(byte));
+        *has_member = true;
+        *can_start_range = !*pending_range;
+        *pending_range = false;
+    } else {
+        *can_start_range = false;
+    }
+}
+
+/// Translate one bracket expression `[...]` starting at `start` into `out`.
+/// Standalone invalid UTF-8 bytes are dropped (they cannot match any valid
+/// UTF-8 character), while invalid bytes serving as range endpoints preserve
+/// their byte value (`U+0080..=U+00FF`) so `[a\xce-z]` fails as an invalid
+/// range and `[a-\xce]` matches `a..=\u{00CE}` without turning into `[a-]`.
+fn append_utf8_bracket_class(pattern: &[u8], start: usize, out: &mut String) -> usize {
+    let mut pos = start + 1;
+    let negated = pattern.get(pos) == Some(&b'^');
+    if negated {
+        pos += 1;
+    }
+
+    let mut body = String::new();
+    let mut has_member = false;
+    let mut can_start_range = false;
+    let mut pending_range = false;
+    if pattern.get(pos) == Some(&b']') {
+        body.push(']');
+        has_member = true;
+        can_start_range = true;
+        pos += 1;
+    }
+
+    while pos < pattern.len() {
+        match pattern[pos] {
+            b']' => {
+                if has_member {
+                    out.push('[');
+                    if negated {
+                        out.push('^');
+                    }
+                    out.push_str(&body);
+                    out.push(']');
+                } else if negated {
+                    // Negated class of only invalid bytes matches any valid UTF-8 char.
+                    out.push_str(r"[\s\S]");
+                } else {
+                    // Positive class of only invalid bytes matches nothing.
+                    out.push_str("[a&&b]");
+                }
+                return pos + 1;
+            }
+            b'\\' => {
+                pos += 1;
+                if let Some(&next) = pattern.get(pos) {
+                    if next.is_ascii() {
+                        body.push('\\');
+                        body.push(char::from(next));
+                        has_member = true;
+                        can_start_range = !pending_range;
+                        pending_range = false;
+                        pos += 1;
+                    } else if let Some(ch) = utf8_multibyte_str(&pattern[pos..]) {
+                        body.push('\\');
+                        body.push_str(ch);
+                        has_member = true;
+                        can_start_range = !pending_range;
+                        pending_range = false;
+                        pos += ch.len();
+                    } else {
+                        push_invalid_class_byte(
+                            next,
+                            pattern,
+                            pos,
+                            &mut body,
+                            &mut has_member,
+                            &mut can_start_range,
+                            &mut pending_range,
+                        );
+                        pos += 1;
+                    }
+                } else {
+                    body.push('\\');
+                }
+            }
+            b'[' if matches!(pattern.get(pos + 1), Some(b':' | b'.' | b'=')) => {
+                let marker = pattern[pos + 1];
+                let nested_start = pos;
+                pos += 2;
+                let mut closed = false;
+                while pos + 1 < pattern.len() {
+                    if pattern[pos] == marker && pattern[pos + 1] == b']' {
+                        pos += 2;
+                        closed = true;
+                        break;
+                    }
+                    pos += 1;
+                }
+                if closed && let Ok(s) = std::str::from_utf8(&pattern[nested_start..pos]) {
+                    body.push_str(s);
+                    has_member = true;
+                }
+                can_start_range = false;
+                pending_range = false;
+            }
+            b'-' => {
+                if can_start_range && !matches!(pattern.get(pos + 1), None | Some(b']')) {
+                    body.push('-');
+                    pending_range = true;
+                    can_start_range = false;
+                } else {
+                    body.push_str(r"\-");
+                    has_member = true;
+                    can_start_range = !pending_range;
+                    pending_range = false;
+                }
+                pos += 1;
+            }
+            b if b.is_ascii() => {
+                body.push(char::from(b));
+                has_member = true;
+                can_start_range = !pending_range;
+                pending_range = false;
+                pos += 1;
+            }
+            b => {
+                if let Some(ch) = utf8_multibyte_str(&pattern[pos..]) {
+                    body.push_str(ch);
+                    has_member = true;
+                    can_start_range = !pending_range;
+                    pending_range = false;
+                    pos += ch.len();
+                } else {
+                    push_invalid_class_byte(
+                        b,
+                        pattern,
+                        pos,
+                        &mut body,
+                        &mut has_member,
+                        &mut can_start_range,
+                        &mut pending_range,
+                    );
+                    pos += 1;
+                }
+            }
+        }
+    }
+
+    // Unterminated bracket expression: pass through so the regex engine reports it.
+    out.push('[');
+    if negated {
+        out.push('^');
+    }
+    out.push_str(&body);
+    pos
 }
 
 /// REs requiring the fancy_regex capabilities rather than the
@@ -57,7 +444,7 @@ static NEEDS_FANCY_RE: LazyLock<ByteRegex> = LazyLock::new(|| ByteRegex::new(r"\
 // to handle state transitions, whereas plain string matching can
 // use tailored CPU string or vectored instructions.
 pub(crate) static NEEDS_RE: LazyLock<ByteRegex> = LazyLock::new(|| {
-    ByteRegex::new(
+    regex::bytes::RegexBuilder::new(
         r"(?x) # Turn on verbose mode
           ( ^                   # Non-escaped: i.e. at BOL
              | ^[^\\]            # or after a BOL non \
@@ -75,6 +462,9 @@ pub(crate) static NEEDS_RE: LazyLock<ByteRegex> = LazyLock::new(|| {
            )
         ",
     )
+    .unicode(false)
+    .dot_matches_new_line(true)
+    .build()
     .unwrap()
 });
 
@@ -211,12 +601,41 @@ pub fn remove_escapes(pattern: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Clone, Debug)]
+/// A UTF-8 `fancy_regex` with a lazily compiled Latin-1 fallback for inputs
+/// containing invalid UTF-8 bytes.
+pub struct FancyUtf8Regex {
+    utf8: FancyRegex,
+    pattern: Arc<[u8]>,
+    raw: Arc<OnceLock<Option<FancyRegex>>>,
+}
+
+impl FancyUtf8Regex {
+    fn new(utf8: FancyRegex, pattern: &[u8]) -> Self {
+        Self {
+            utf8,
+            pattern: pattern.into(),
+            raw: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn raw_fallback(&self) -> Option<&FancyRegex> {
+        self.raw
+            .get_or_init(|| {
+                let latin1 = ensure_dotall(&utf8_latin1_fancy_pattern(&self.pattern));
+                FancyRegexBuilder::new(&latin1).build().ok()
+            })
+            .as_ref()
+    }
+}
+
+#[derive(Clone, Debug)]
 /// A regular expression that can be implemented in diverse efficient ways
 pub enum Regex {
-    Literal(LiteralMatcher), // Fastest: literal bytes
-    Byte(ByteRegex),         // Slower: byte-based RE
-    Fancy(FancyRegex),       // Slowest: RE supporting UTF-8 and back-references
-    FancyBytes(FancyRegex),  // Slowest: RE supporting bytes and back-references
+    Literal(LiteralMatcher),   // Fastest: literal bytes
+    Byte(ByteRegex),           // Slower: byte-based RE
+    Fancy(FancyUtf8Regex),     // Slowest: RE supporting UTF-8 and back-references
+    FancyRawBytes(FancyRegex), // Slowest: UTF-8 RE with raw invalid pattern bytes + back-references
+    FancyBytes(FancyRegex),    // Slowest: byte-mode RE supporting bytes and back-references
 }
 
 /// Ensure that a regex matches GNU sed's default semantics for `.`
@@ -273,12 +692,22 @@ impl Regex {
                         .map_err(|e| USimpleError::new(2, e.to_string()))?,
                 ));
             }
-            let pattern =
-                std::str::from_utf8(pattern).map_err(|e| USimpleError::new(2, e.to_string()))?;
-            let pattern = &ensure_dotall(pattern);
-            Ok(Self::Fancy(
-                FancyRegex::new(pattern).map_err(|e| USimpleError::new(2, e.to_string()))?,
-            ))
+            let (utf8_pat, has_raw_bytes) = utf8_byte_regex_pattern(pattern);
+            if has_raw_bytes {
+                let latin1_pat = ensure_dotall(&utf8_latin1_fancy_pattern(pattern));
+                return Ok(Self::FancyRawBytes(
+                    FancyRegexBuilder::new(&latin1_pat)
+                        .build()
+                        .map_err(|e| USimpleError::new(2, e.to_string()))?,
+                ));
+            }
+            let utf8_pat = ensure_dotall(&utf8_pat);
+            Ok(Self::Fancy(FancyUtf8Regex::new(
+                FancyRegexBuilder::new(&utf8_pat)
+                    .build()
+                    .map_err(|e| USimpleError::new(2, e.to_string()))?,
+                pattern,
+            )))
         } else if NEEDS_RE.is_match(pattern) {
             if character_mode == CharacterMode::Byte {
                 let pattern = byte_regex_pattern(pattern);
@@ -290,9 +719,8 @@ impl Regex {
                         .map_err(|e| USimpleError::new(2, e.to_string()))?,
                 ))
             } else {
-                let pattern = std::str::from_utf8(pattern)
-                    .map_err(|e| USimpleError::new(2, e.to_string()))?;
-                let pattern = &ensure_dotall(pattern);
+                let (pattern, _) = utf8_byte_regex_pattern(pattern);
+                let pattern = &ensure_dotall(&pattern);
                 Ok(Self::Byte(
                     ByteRegex::new(pattern).map_err(|e| USimpleError::new(2, e.to_string()))?,
                 ))
@@ -308,9 +736,23 @@ impl Regex {
         match self {
             Regex::Literal(m) => Ok(m.is_match(chunk.as_bytes())),
             Regex::Byte(re) => Ok(re.is_match(chunk.as_bytes())),
-            Regex::Fancy(re) => {
-                let text = chunk.as_str()?;
-                re.is_match(text)
+            Regex::Fancy(re) => match chunk.as_str() {
+                Ok(text) => re
+                    .utf8
+                    .is_match(text)
+                    .map_err(|e| USimpleError::new(2, e.to_string())),
+                Err(utf8_err) => {
+                    let Some(raw) = re.raw_fallback() else {
+                        return Err(utf8_err);
+                    };
+                    let encoded = encode_bytes_as_latin1(chunk.as_bytes());
+                    raw.is_match(&encoded)
+                        .map_err(|e| USimpleError::new(2, e.to_string()))
+                }
+            },
+            Regex::FancyRawBytes(re) => {
+                let encoded = encode_bytes_as_latin1(chunk.as_bytes());
+                re.is_match(&encoded)
                     .map_err(|e| USimpleError::new(2, e.to_string()))
             }
             Regex::FancyBytes(re) => re
@@ -324,7 +766,7 @@ impl Regex {
         match self {
             Regex::Literal(m) => {
                 let haystack = chunk.as_bytes();
-                Ok(CaptureMatches::Literal(Box::new(m.iter(haystack).map(
+                Ok(CaptureMatches::Boxed(Box::new(m.iter(haystack).map(
                     |(start, end, bytes)| {
                         Ok(Captures::Literal(Match::from_bytes(start, end, bytes)))
                     },
@@ -333,10 +775,17 @@ impl Regex {
 
             Regex::Byte(re) => Ok(CaptureMatches::Byte(re.captures_iter(chunk.as_bytes()))),
 
-            Regex::Fancy(re) => {
-                let text = chunk.as_str()?;
-                Ok(CaptureMatches::Fancy(re.captures_iter(text)))
-            }
+            Regex::Fancy(re) => match chunk.as_str() {
+                Ok(text) => Ok(CaptureMatches::Fancy(re.utf8.captures_iter(text))),
+                Err(utf8_err) => {
+                    let Some(raw) = re.raw_fallback() else {
+                        return Err(utf8_err);
+                    };
+                    Ok(latin1_captures_iter(raw, chunk.as_bytes()))
+                }
+            },
+
+            Regex::FancyRawBytes(re) => Ok(latin1_captures_iter(re, chunk.as_bytes())),
 
             Regex::FancyBytes(re) => Ok(CaptureMatches::FancyBytes(
                 re.captures_iter(chunk.as_bytes()),
@@ -349,7 +798,8 @@ impl Regex {
         match self {
             Regex::Literal(_) => 1, // Only group 0
             Regex::Byte(re) => re.captures_len(),
-            Regex::Fancy(re) | Regex::FancyBytes(re) => re.captures_len(),
+            Regex::Fancy(re) => re.utf8.captures_len(),
+            Regex::FancyRawBytes(re) | Regex::FancyBytes(re) => re.captures_len(),
         }
     }
 
@@ -371,10 +821,31 @@ impl Regex {
                 Ok(re.captures(bytes).map(Captures::Byte))
             }
 
-            Regex::Fancy(re) => {
-                let text = chunk.as_str()?;
-                match re.captures(text) {
+            Regex::Fancy(re) => match chunk.as_str() {
+                Ok(text) => match re.utf8.captures(text) {
                     Ok(Some(caps)) => Ok(Some(Captures::Fancy(caps))),
+                    Ok(None) => Ok(None),
+                    Err(e) => Err(USimpleError::new(2, e.to_string())),
+                },
+                Err(utf8_err) => {
+                    let Some(raw) = re.raw_fallback() else {
+                        return Err(utf8_err);
+                    };
+                    let haystack = chunk.as_bytes();
+                    let encoded = encode_bytes_as_latin1(haystack);
+                    match raw.captures(encoded.as_str()) {
+                        Ok(Some(caps)) => Ok(Some(latin1_captures(&encoded, haystack, &caps))),
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(USimpleError::new(2, e.to_string())),
+                    }
+                }
+            },
+
+            Regex::FancyRawBytes(re) => {
+                let haystack = chunk.as_bytes();
+                let encoded = encode_bytes_as_latin1(haystack);
+                match re.captures(encoded.as_str()) {
+                    Ok(Some(caps)) => Ok(Some(latin1_captures(&encoded, haystack, &caps))),
                     Ok(None) => Ok(None),
                     Err(e) => Err(USimpleError::new(2, e.to_string())),
                 }
@@ -412,10 +883,37 @@ impl Regex {
                 }
             }
 
-            Regex::Fancy(re) => {
-                let text = chunk.as_str()?;
-                match re.find(text) {
+            Regex::Fancy(re) => match chunk.as_str() {
+                Ok(text) => match re.utf8.find(text) {
                     Ok(Some(m)) => Ok(Some(Match::from_str(m.start(), m.end(), m.as_str()))),
+                    Ok(None) => Ok(None),
+                    Err(e) => Err(USimpleError::new(2, e.to_string())),
+                },
+                Err(utf8_err) => {
+                    let Some(raw) = re.raw_fallback() else {
+                        return Err(utf8_err);
+                    };
+                    let haystack = chunk.as_bytes();
+                    let encoded = encode_bytes_as_latin1(haystack);
+                    match raw.find(&encoded) {
+                        Ok(Some(m)) => {
+                            let (start, end) = latin1_span(&encoded, m.start(), m.end());
+                            Ok(Some(Match::from_bytes(start, end, &haystack[start..end])))
+                        }
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(USimpleError::new(2, e.to_string())),
+                    }
+                }
+            },
+
+            Regex::FancyRawBytes(re) => {
+                let haystack = chunk.as_bytes();
+                let encoded = encode_bytes_as_latin1(haystack);
+                match re.find(&encoded) {
+                    Ok(Some(m)) => {
+                        let (start, end) = latin1_span(&encoded, m.start(), m.end());
+                        Ok(Some(Match::from_bytes(start, end, &haystack[start..end])))
+                    }
                     Ok(None) => Ok(None),
                     Err(e) => Err(USimpleError::new(2, e.to_string())),
                 }
@@ -432,7 +930,7 @@ impl Regex {
 
 /// Unified enum for holding either byte or fancy capture iterators.
 pub enum CaptureMatches<'t> {
-    Literal(Box<dyn Iterator<Item = UResult<Captures<'t>>> + 't>),
+    Boxed(Box<dyn Iterator<Item = UResult<Captures<'t>>> + 't>),
     Byte(ByteCaptureMatches<'t, 't>),
     Fancy(FancyCaptureMatches<'t, 't, str>),
     FancyBytes(FancyCaptureMatches<'t, 't, [u8]>),
@@ -443,7 +941,7 @@ impl<'t> Iterator for CaptureMatches<'t> {
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            CaptureMatches::Literal(iter) => iter.next(),
+            CaptureMatches::Boxed(iter) => iter.next(),
             CaptureMatches::Byte(iter) => iter.next().map(|caps| Ok(Captures::Byte(caps))),
             CaptureMatches::Fancy(iter) => match iter.next() {
                 Some(Ok(caps)) => Some(Ok(Captures::Fancy(caps))),
@@ -523,6 +1021,10 @@ pub enum Captures<'t> {
     Byte(ByteCaptures<'t>),
     Fancy(FancyCaptures<'t, str>),
     FancyBytes(FancyCaptures<'t, [u8]>),
+    RawBytes {
+        haystack: &'t [u8],
+        groups: Vec<Option<(usize, usize)>>,
+    },
 }
 
 impl<'t> Captures<'t> {
@@ -544,6 +1046,10 @@ impl<'t> Captures<'t> {
                 Some(m) => Ok(Some(Match::from_bytes(m.start(), m.end(), m.as_bytes()))),
                 None => Ok(None),
             },
+            Captures::RawBytes { haystack, groups } => Ok(groups
+                .get(i)
+                .and_then(|&span| span)
+                .map(|(start, end)| Match::from_bytes(start, end, &haystack[start..end]))),
         }
     }
 
@@ -554,6 +1060,7 @@ impl<'t> Captures<'t> {
             Captures::Byte(caps) => caps.len(),
             Captures::Fancy(caps) => caps.len(),
             Captures::FancyBytes(caps) => caps.len(),
+            Captures::RawBytes { groups, .. } => groups.len(),
         }
     }
 
@@ -565,6 +1072,7 @@ impl<'t> Captures<'t> {
             Captures::Byte(caps) => caps.len() == 0,
             Captures::Fancy(caps) => caps.len() == 0,
             Captures::FancyBytes(caps) => caps.len() == 0,
+            Captures::RawBytes { groups, .. } => groups.is_empty(),
         }
     }
 }
@@ -580,6 +1088,7 @@ mod tests {
             Regex::Literal(_) => "Literal",
             Regex::Byte(_) => "Byte",
             Regex::Fancy(_) => "Fancy",
+            Regex::FancyRawBytes(_) => "FancyRawBytes",
             Regex::FancyBytes(_) => "FancyBytes",
         }
     }
@@ -635,6 +1144,7 @@ mod tests {
     #[rstest]
     #[case::assert_byte_selection(br"x*", CharacterMode::Utf8, "Byte")]
     #[case::assert_fancy(br"(.)\1", CharacterMode::Utf8, "Fancy")]
+    #[case::assert_fancy_raw_bytes(b"(a)\xCE\\1", CharacterMode::Utf8, "FancyRawBytes")]
     #[case::byte_mode_backref_uses_fancy_bytes(br"(.)\1", CharacterMode::Byte, "FancyBytes")]
     #[case::assert_literal(br"x\.", CharacterMode::Utf8, "Literal")]
     fn test_regex_variant_selection(
@@ -939,5 +1449,101 @@ mod tests {
     #[case::leaves_malformed_flag_group_unchanged("(?iabc", "(?iabc")]
     fn test_ensure_dotall(#[case] input: &str, #[case] expected: &str) {
         assert_eq!(ensure_dotall(input), expected);
+    }
+
+    #[test]
+    fn test_utf8_regex_with_invalid_utf8_bytes() {
+        let re = Regex::new(b"\xCE.+", CharacterMode::Utf8).unwrap();
+        let mut chunk = IOChunk::new_from_str("");
+        chunk.set_to_bytes(b"\xCEabc".to_vec(), true);
+        assert!(re.is_match(&mut chunk).unwrap());
+
+        let re_class = Regex::new(b"[\xCE]", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"\xCE".to_vec(), true);
+        assert!(!re_class.is_match(&mut chunk).unwrap());
+
+        let re_neg = Regex::new(b"[^\xCE]", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"a".to_vec(), true);
+        assert!(re_neg.is_match(&mut chunk).unwrap());
+        chunk.set_to_bytes(b"\xCE".to_vec(), true);
+        assert!(!re_neg.is_match(&mut chunk).unwrap());
+
+        let re_mixed = Regex::new(b"[a\xCE]", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"a".to_vec(), true);
+        assert!(re_mixed.is_match(&mut chunk).unwrap());
+        chunk.set_to_bytes(b"\xCE".to_vec(), true);
+        assert!(!re_mixed.is_match(&mut chunk).unwrap());
+
+        // Dropping \xCE must not synthesize [a-z] from [a\xCE-z].
+        assert!(Regex::new(b"[a\xCE-z]", CharacterMode::Utf8).is_err());
+
+        // [a-\xCE] keeps \xCE as range end U+00CE instead of collapsing to [a-].
+        let re_range_end = Regex::new(b"[a-\xCE]", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"b".to_vec(), true);
+        assert!(re_range_end.is_match(&mut chunk).unwrap());
+        chunk.set_to_bytes(b"-".to_vec(), true);
+        assert!(!re_range_end.is_match(&mut chunk).unwrap());
+        chunk.set_to_bytes(b"\xCE".to_vec(), true);
+        assert!(!re_range_end.is_match(&mut chunk).unwrap());
+
+        // Back-references with raw invalid UTF-8 bytes in UTF-8 mode.
+        let re_backref = Regex::new(b"(a)\xCE(?:\\1)", CharacterMode::Utf8).unwrap();
+        assert_eq!(re_backref.captures_len(), 2);
+        chunk.set_to_bytes(b"a\xCEa".to_vec(), true);
+        assert!(re_backref.is_match(&mut chunk).unwrap());
+        let found = re_backref.find(&chunk).unwrap().expect("match");
+        assert_eq!((found.start(), found.end()), (0, 3));
+        assert_eq!(found.as_bytes(), b"a\xCEa");
+        let caps = re_backref.captures(&chunk).unwrap().expect("captures");
+        assert_eq!(caps.len(), 2);
+        assert!(!caps.is_empty());
+        assert_eq!(caps.get(1).unwrap().unwrap().as_bytes(), b"a");
+        let iter_matches: Vec<Vec<u8>> = re_backref
+            .captures_iter(&chunk)
+            .unwrap()
+            .map(|c| c.unwrap().get(0).unwrap().unwrap().as_bytes().to_vec())
+            .collect();
+        assert_eq!(iter_matches, vec![b"a\xCEa".to_vec()]);
+
+        // Back-references with valid UTF-8 pattern on invalid UTF-8 input.
+        let re_dot_backref = Regex::new(br"(.)(?:\1)", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"\xCE".to_vec(), true);
+        assert!(!re_dot_backref.is_match(&mut chunk).unwrap());
+        assert!(re_dot_backref.find(&chunk).unwrap().is_none());
+        assert!(re_dot_backref.captures(&chunk).unwrap().is_none());
+        chunk.set_to_bytes(b"a\xCEbb".to_vec(), true);
+        assert!(re_dot_backref.is_match(&mut chunk).unwrap());
+        let found = re_dot_backref.find(&chunk).unwrap().expect("match");
+        assert_eq!((found.start(), found.end()), (2, 4));
+        assert_eq!(found.as_bytes(), b"bb");
+        let caps = re_dot_backref.captures(&chunk).unwrap().expect("captures");
+        assert_eq!(caps.get(1).unwrap().unwrap().as_bytes(), b"b");
+        let iter_matches: Vec<Vec<u8>> = re_dot_backref
+            .captures_iter(&chunk)
+            .unwrap()
+            .map(|c| c.unwrap().get(0).unwrap().unwrap().as_bytes().to_vec())
+            .collect();
+        assert_eq!(iter_matches, vec![b"bb".to_vec()]);
+
+        // Back-reference with raw invalid byte + dot/multiline/case-insensitive.
+        let re_raw_dot = Regex::new(b"(?m)(a)\xCE.*(?:\\1)", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"a\xCEba".to_vec(), true);
+        assert!(re_raw_dot.is_match(&mut chunk).unwrap());
+        chunk.set_to_bytes(b"a\xCE\xB1a".to_vec(), true);
+        assert!(!re_raw_dot.is_match(&mut chunk).unwrap());
+        let re_raw_neg = Regex::new(b"[^a]\xCE(b)(?:\\1)", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"x\xCEbb".to_vec(), true);
+        assert!(re_raw_neg.is_match(&mut chunk).unwrap());
+        chunk.set_to_bytes(b"\xCE\xCEbb".to_vec(), true);
+        assert!(!re_raw_neg.is_match(&mut chunk).unwrap());
+        let re_raw_any = Regex::new(b"[^\xCE](a)(?:\\1)\xCE", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"xaa\xCE".to_vec(), true);
+        assert!(re_raw_any.is_match(&mut chunk).unwrap());
+        let re_raw_mb = Regex::new(b"\xCE\xB1\xCE(a)(?:\\1)", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"\xCE\xB1\xCEaa".to_vec(), true);
+        assert!(re_raw_mb.is_match(&mut chunk).unwrap());
+        let re_raw_esc = Regex::new(b"\\\xCE(a)(?:\\1)", CharacterMode::Utf8).unwrap();
+        chunk.set_to_bytes(b"\xCEaa".to_vec(), true);
+        assert!(re_raw_esc.is_match(&mut chunk).unwrap());
     }
 }

@@ -8,19 +8,39 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 
 #[derive(Debug, PartialEq)]
-/// The specification of a script: through a string or a file
+/// The specification of a script: through raw script bytes or a file
 pub enum ScriptValue {
-    StringVal(String),
+    StringVal(Vec<u8>),
     PathVal(PathBuf),
+}
+
+impl ScriptValue {
+    /// Convert a CLI script argument into a [`ScriptValue`], preserving
+    /// non-UTF-8 bytes on Unix.
+    pub fn from_os_string(value: OsString) -> UResult<Self> {
+        match value.into_string() {
+            Ok(s) => Ok(Self::StringVal(s.into_bytes())),
+            #[cfg(unix)]
+            Err(os) => Ok(Self::StringVal(os.into_vec())),
+            #[cfg(not(unix))]
+            Err(_) => Err(USimpleError::new(
+                1,
+                "invalid UTF-8 in script argument".to_string(),
+            )),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -142,8 +162,8 @@ impl ScriptLineProvider {
         }
 
         match &self.sources[next_index] {
-            ScriptValue::StringVal(s) => {
-                let cursor = std::io::Cursor::new(s.as_bytes().to_vec());
+            ScriptValue::StringVal(bytes) => {
+                let cursor = std::io::Cursor::new(bytes.clone());
                 self.state = State::Active {
                     index: next_index,
                     reader: Box::new(BufReader::new(cursor)),
@@ -232,8 +252,8 @@ mod tests {
     #[test]
     fn test_string_source() {
         let input = vec![
-            ScriptValue::StringVal("line one\nline two\n".to_string()),
-            ScriptValue::StringVal("line three".to_string()),
+            ScriptValue::StringVal(b"line one\nline two\n".to_vec()),
+            ScriptValue::StringVal(b"line three".to_vec()),
         ];
         let mut provider = ScriptLineProvider::new(input);
 
@@ -271,11 +291,11 @@ mod tests {
 
         let input = vec![
             ScriptValue::PathVal(temp_file.path().to_path_buf()),
-            ScriptValue::StringVal("script line 1".to_string()),
+            ScriptValue::StringVal(b"script line 1".to_vec()),
             ScriptValue::PathVal(temp_file.path().to_path_buf()),
-            ScriptValue::StringVal(String::new()),
+            ScriptValue::StringVal(Vec::new()),
             ScriptValue::PathVal(temp_file2.path().to_path_buf()),
-            ScriptValue::StringVal("other script line 1".to_string()),
+            ScriptValue::StringVal(b"other script line 1".to_vec()),
         ];
         let mut provider = ScriptLineProvider::new(input);
 
@@ -300,8 +320,8 @@ mod tests {
     #[test]
     fn test_getters() {
         let input = vec![
-            ScriptValue::StringVal("l1\nl2\n".to_string()),
-            ScriptValue::StringVal("l3".to_string()),
+            ScriptValue::StringVal(b"l1\nl2\n".to_vec()),
+            ScriptValue::StringVal(b"l3".to_vec()),
         ];
         let mut provider = ScriptLineProvider::new(input);
 
@@ -339,5 +359,15 @@ mod tests {
         let mut provider = ScriptLineProvider::new(input);
 
         assert_eq!(provider.next_line().unwrap().unwrap(), b"s/\xC2\xE7/X/");
+    }
+
+    #[test]
+    fn test_bytes_source_preserves_invalid_utf8_bytes() {
+        let input = vec![ScriptValue::StringVal(b"s/\xC2\xE7/X/\ny/\xCE/Z/".to_vec())];
+        let mut provider = ScriptLineProvider::new(input);
+
+        assert_eq!(provider.next_line().unwrap().unwrap(), b"s/\xC2\xE7/X/");
+        assert_eq!(provider.next_line().unwrap().unwrap(), b"y/\xCE/Z/");
+        assert!(provider.next_line().unwrap().is_none());
     }
 }
