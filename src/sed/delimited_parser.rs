@@ -124,40 +124,48 @@ fn parsed_bytes_to_utf8(
     })
 }
 
-/// Parse a character escape valid in all contexts (RE pattern, substitution,
-/// transliterarion) and return the corresponding char.
+/// Result of decoding a backslash escape in a script.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CharEscape {
+    /// A decoded character, encoded according to the active character mode.
+    Char(char),
+    /// A numeric byte escape (`\dNNN`, `\oNNN`, `\xNN`), kept as a raw byte.
+    Byte(u8),
+}
+
+/// Parse a character escape and keep numeric escapes as raw bytes.
 /// At entry line.current() must have advanced after the `\\`.
 /// Advance line to the first character not part of the escape.
 /// Return `None` if an invalid escape has been specified, and an error
 /// for `\c\` followed by anything other than a second backslash.
-pub fn parse_char_escape(
+pub fn parse_char_escape_value(
     lines: &ScriptLineProvider,
     line: &mut ScriptCharProvider,
-) -> UResult<Option<char>> {
+) -> UResult<Option<CharEscape>> {
     let decoded = match line.current() {
         'a' => {
             line.advance();
-            Some('\x07')
+            Some(CharEscape::Char('\x07'))
         }
         'f' => {
             line.advance();
-            Some('\x0c')
+            Some(CharEscape::Char('\x0c'))
         }
         'n' => {
             line.advance();
-            Some('\n')
+            Some(CharEscape::Char('\n'))
         }
         'r' => {
             line.advance();
-            Some('\r')
+            Some(CharEscape::Char('\r'))
         }
         't' => {
             line.advance();
-            Some('\t')
+            Some(CharEscape::Char('\t'))
         }
         'v' => {
             line.advance();
-            Some('\x0b')
+            Some(CharEscape::Char('\x0b'))
         }
 
         'c' => {
@@ -166,7 +174,7 @@ pub fn parse_char_escape(
             if line.eol() {
                 // A \c at the end of a script line takes the newline that
                 // ends it, as GNU sed does: control-newline is 'J'.
-                return Ok(create_control_char('\n'));
+                return Ok(create_control_char('\n').map(CharEscape::Char));
             }
             if line.current() == '\\' {
                 // Control-backslash has to be written as \c\\
@@ -179,14 +187,14 @@ pub fn parse_char_escape(
                     );
                 }
                 line.advance();
-                return Ok(Some('\x1c'));
+                return Ok(Some(CharEscape::Char('\x1c')));
             }
             match create_control_char(line.current()) {
                 Some(decoded) => {
                     line.advance();
-                    Some(decoded)
+                    Some(CharEscape::Char(decoded))
                 }
-                None => Some('c'),
+                None => Some(CharEscape::Char('c')),
             }
         }
 
@@ -195,8 +203,8 @@ pub fn parse_char_escape(
             line.advance(); // move past 'd'
             // Values above 255 keep only their low byte, so \d513 is \x01.
             match parse_numeric_escape(line, |c| c.is_ascii_digit(), 3, 10) {
-                Some(decoded) => char::from_u32(u32::from(decoded) & 0xFF),
-                None => Some('d'),
+                Some(decoded) => Some(CharEscape::Byte((u32::from(decoded) & 0xFF) as u8)),
+                None => Some(CharEscape::Char('d')),
             }
         }
 
@@ -205,8 +213,8 @@ pub fn parse_char_escape(
             line.advance(); // move past 'o'
             // Values above 255 keep only their low byte, so \o401 is \x01.
             match parse_numeric_escape(line, is_ascii_octal_digit, 3, 8) {
-                Some(decoded) => char::from_u32(u32::from(decoded) & 0xFF),
-                None => Some('o'),
+                Some(decoded) => Some(CharEscape::Byte((u32::from(decoded) & 0xFF) as u8)),
+                None => Some(CharEscape::Char('o')),
             }
         }
 
@@ -214,8 +222,8 @@ pub fn parse_char_escape(
             // Short Unicode escape \uXXXX (exactly four hex digits)
             line.advance(); // move past 'x'
             match parse_numeric_escape(line, |c| c.is_ascii_hexdigit(), 4, 16) {
-                Some(decoded) => Some(decoded),
-                None => Some('u'),
+                Some(decoded) => Some(CharEscape::Char(decoded)),
+                None => Some(CharEscape::Char('u')),
             }
         }
 
@@ -223,8 +231,8 @@ pub fn parse_char_escape(
             // Short Unicode escape \UXXXXXXXX (exactly eight hex digits)
             line.advance(); // move past 'x'
             match parse_numeric_escape(line, |c| c.is_ascii_hexdigit(), 8, 16) {
-                Some(decoded) => Some(decoded),
-                None => Some('U'),
+                Some(decoded) => Some(CharEscape::Char(decoded)),
+                None => Some(CharEscape::Char('U')),
             }
         }
 
@@ -232,13 +240,31 @@ pub fn parse_char_escape(
             // Hexadecimal escape: \xnn
             line.advance(); // move past 'x'
             match parse_numeric_escape(line, |c| c.is_ascii_hexdigit(), 2, 16) {
-                Some(decoded) => Some(decoded),
-                None => Some('x'),
+                Some(decoded) => Some(CharEscape::Byte((u32::from(decoded) & 0xFF) as u8)),
+                None => Some(CharEscape::Char('x')),
             }
         }
         _ => None,
     };
     Ok(decoded)
+}
+
+/// Parse a character escape valid in all contexts (RE pattern, substitution,
+/// transliterarion) and return the corresponding char.
+/// At entry line.current() must have advanced after the `\\`.
+/// Advance line to the first character not part of the escape.
+/// Return `None` if an invalid escape has been specified, and an error
+/// for `\c\` followed by anything other than a second backslash.
+pub fn parse_char_escape(
+    lines: &ScriptLineProvider,
+    line: &mut ScriptCharProvider,
+) -> UResult<Option<char>> {
+    Ok(
+        parse_char_escape_value(lines, line)?.map(|escape| match escape {
+            CharEscape::Char(c) => c,
+            CharEscape::Byte(b) => b as char,
+        }),
+    )
 }
 
 /// Inside a class the regex crate reads `\`, `[`, `&&`, `~~` and `--` as syntax,
